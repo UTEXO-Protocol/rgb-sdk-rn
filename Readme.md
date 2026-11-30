@@ -25,7 +25,7 @@ An RGB wallet for React Native, powered by native [rgb-lib](https://github.com/U
 ## Installation
 
 ```bash
-npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.11
+npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.12
 npm install react-native-get-random-values buffer
 cd ios && pod install
 ```
@@ -234,7 +234,7 @@ Wallet options are set in the constructor only:
 | `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                      |
 | `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                       |
 | `reuseAddresses`        | `false`     | Return one pinned address instead of a new one on each call                                                                                                                                                                                                                           |
-| `vssUrl`                | UTEXO       | VSS backup server; the UTEXO server (`DEFAULT_VSS_SERVER_URL`) by default, off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                                                     |
+| `vssUrl`                | UTEXO       | VSS backup server; the UTEXO server (`DEFAULT_VSS_SERVER_URL`) by default, off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                                 |
 | `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the mnemonic; not with `vssUrl`                                                                                                                                                         |
 | `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema |
 
@@ -379,24 +379,24 @@ try {
 }
 ```
 
-| Code                                       | Meaning                                                               |
-| ------------------------------------------ | --------------------------------------------------------------------- |
-| `INVALID_PARAMS`, `INVALID_CONFIG`         | A parameter or the configuration is invalid                           |
-| `INSUFFICIENT_FUNDS`                       | Not enough BTC, free UTXOs or asset balance                           |
-| `ASSET_NOT_FOUND`                          | The wallet does not hold this asset                                   |
-| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest` and `signet_custom`, configure endpoints                |
-| `WALLET_STORAGE_IN_USE`                    | The directory is open in another session or belongs to another wallet |
-| `WALLET_STORAGE_NOT_EMPTY`                 | The directory holds other files; use a separate empty one             |
-| `WALLET_INVALID_STATE`                     | The call is not allowed in the current lifecycle state                |
-| `WALLET_DISPOSED`                          | `destroy()` was called; create a new instance                         |
-| `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field |
-| `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                               |
-| `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet       |
-| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error            |
-| `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                          |
-| `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS    |
-| `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed       |
-| `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged       |
+| Code                                       | Meaning                                                                    |
+| ------------------------------------------ | -------------------------------------------------------------------------- |
+| `INVALID_PARAMS`, `INVALID_CONFIG`         | A parameter or the configuration is invalid                                |
+| `INSUFFICIENT_FUNDS`                       | Not enough BTC, free UTXOs or asset balance                                |
+| `ASSET_NOT_FOUND`                          | The wallet does not hold this asset                                        |
+| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest` and `signet_custom`, configure endpoints |
+| `WALLET_STORAGE_IN_USE`                    | The directory is open in another session or belongs to another wallet      |
+| `WALLET_STORAGE_NOT_EMPTY`                 | The directory holds other files; use a separate empty one                  |
+| `WALLET_INVALID_STATE`                     | The call is not allowed in the current lifecycle state                     |
+| `WALLET_DISPOSED`                          | `destroy()` was called; create a new instance                              |
+| `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field      |
+| `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                                    |
+| `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet            |
+| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error                 |
+| `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                               |
+| `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS         |
+| `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed            |
+| `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged            |
 
 Prefer `isEngineError` to `instanceof`: it also works when the app bundles two copies of the SDK.
 

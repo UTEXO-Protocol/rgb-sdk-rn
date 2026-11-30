@@ -175,6 +175,8 @@ export type {
   WalletCapabilities,
   IPsbtSigning,
   IBeginEndFlows,
+  IPendingVanillaTxs,
+  PendingVanillaTx,
   CreateLnInvoiceRequest,
   ILightningNode,
   ILightningPayments,

@@ -2,6 +2,8 @@
 
 ## 1.0.0-beta.44 (unreleased)
 
+Needs `@utexo/rgb-sdk-core` with `IPendingVanillaTxs` (1.0.0-beta.12).
+
 __added__
 
 - VSS cloud backup (core's `VssBackupApi`, `VssRestoreApi`, `VssBackupInfoApi`), alongside local backups. The methods are the same as `RgbLibWeb`'s; uploads are explicit only, and a backup restores only with this engine.
@@ -12,7 +14,8 @@ __added__
   - Encryption (HKDF-SHA256 and XChaCha20-Poly1305) and SigsAuth tokens are tested against vectors from `rgb-lib-wasm`'s Rust code. The backup is one value under `backup/wallet/<masterFingerprint>/<network>`, with the fingerprint inside the ciphertext, as in `rgb-lib-wasm` 1.0.0-beta.7. Uploads and downloads are limited to 256 MB.
   - Options: `vssUrl` (default the UTEXO server, `DEFAULT_VSS_SERVER_URL`; `null` turns VSS off; off on regtest unless set) and `vss` (an explicit `{ serverUrl, storeId, signingKey }`, not with `vssUrl`). Construction and `init()` make no VSS call, and nothing uploads automatically.
   - New error codes: `VSS_BACKUP_NOT_FOUND`, `VSS_VERSION_CONFLICT`, `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`, `INVALID_BACKUP`.
-  - The native bridge version is now 9 (`backupInfo`, `setVssState`, `restoreBackupBytes`): rebuild the app.
+- `beginEnd.listPendingVanillaTxs()` and `beginEnd.abortPendingVanillaTx(txid)` (core's `IPendingVanillaTxs`). `sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. If the user declines, abort releases them, which `failTransfers` does not do. Get the txid from the begin's PSBT with core's `getPsbtTxid(psbt)`. Both methods work offline and on a watch-only wallet. Abort rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_CannotAbortPendingVanillaTx`) when no such operation is pending. It does not invalidate a signed PSBT.
+- The native bridge version is now 10 (it was 8): rebuild the app.
 
 __fixed__
 

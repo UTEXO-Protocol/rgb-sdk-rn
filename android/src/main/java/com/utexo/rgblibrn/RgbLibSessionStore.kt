@@ -366,7 +366,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 9,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 10,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }
@@ -459,6 +459,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "createUtxosEnd" -> w.createUtxosEnd(online(s),p.getString("signedPsbt")).toDouble()
       "sendBtcBegin" -> w.sendBtcBegin(online(s),p.getString("address"),amount(p,"amount"),amount(p,"feeRate"),p.getBoolean("skipSync"),false)
       "sendBtcEnd" -> w.sendBtcEnd(online(s),p.getString("signedPsbt"))
+      "listPendingVanillaTxs" -> w.listPendingVanillaTxs().map { rgbDto(it) }
+      "abortPendingVanillaTx" -> { w.abortPendingVanillaTx(p.getString("txid")); null }
       "sendBegin" -> sendBegin(s,p)
       "sendEnd" -> rgbDto(w.sendEnd(online(s),p.getString("signedPsbt")))
       "inflateBegin" -> w.inflateBegin(online(s),p.getString("assetId"),strings(p,"amounts").map { it.toULong() },amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),false).psbt

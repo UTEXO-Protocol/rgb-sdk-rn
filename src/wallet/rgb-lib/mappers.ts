@@ -8,6 +8,7 @@ import type {
   TransferStatus,
   TransactionType,
   BitcoinNetwork,
+  PendingVanillaTx,
   ReceivedMint,
 } from '@utexo/rgb-sdk-core';
 import type {
@@ -19,6 +20,7 @@ import type {
   NativeInvoice,
   NativeBurnBegin,
   NativeOperation,
+  NativePendingVanillaTx,
   NativeReceive,
   NativeTransaction,
   NativeTransfer,
@@ -413,6 +415,18 @@ export function burnBegin(value: NativeBurnBegin) {
     );
   }
   return { psbt: value.psbt, batchTransferIdx };
+}
+export function pendingVanillaTx(
+  value: NativePendingVanillaTx
+): PendingVanillaTx {
+  return {
+    txid: value.txid,
+    type: known(
+      value.type,
+      ['CreateUtxos', 'Drain', 'SendBtc'],
+      'pending transaction type'
+    ),
+  };
 }
 export function receive(value: NativeReceive) {
   return {

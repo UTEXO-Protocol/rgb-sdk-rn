@@ -469,7 +469,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 9, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 10, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()
@@ -566,6 +566,8 @@ public final class RgbLibSwiftHelper: NSObject {
     case "createUtxosEnd": return try w.createUtxosEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt"))
     case "sendBtcBegin": return try w.sendBtcBegin(online: s.requireOnline(), address: p.string("address"), amount: p.amount("amount"), feeRate: p.amount("feeRate"), skipSync: p.bool("skipSync"), dryRun: false)
     case "sendBtcEnd": return try w.sendBtcEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt"))
+    case "listPendingVanillaTxs": return try w.listPendingVanillaTxs().map { rgbDto($0) }
+    case "abortPendingVanillaTx": try w.abortPendingVanillaTx(txid: p.string("txid")); return NSNull()
     case "sendBegin": return try sendBegin(s, p)
     case "sendEnd": return try rgbDto(w.sendEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt")))
     case "inflateBegin": return try w.inflateBegin(online: s.requireOnline(), assetId: p.string("assetId"), inflationAmounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), dryRun: false).psbt

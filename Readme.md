@@ -342,6 +342,19 @@ const result = await wallet.beginEnd.burnEnd({ signedPsbt });
 
 After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
 
+`sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. `failTransfers` does not release them. If the user declines, use `abortPendingVanillaTx`:
+
+```ts
+import { getPsbtTxid } from '@utexo/rgb-sdk-core';
+
+const psbt = await wallet.beginEnd.sendBtcBegin({ address, amount, feeRate });
+const txid = getPsbtTxid(psbt); // keep it with this review
+// If declined before signing:
+await wallet.beginEnd.abortPendingVanillaTx(txid);
+```
+
+`listPendingVanillaTxs()` returns the `txid` and `type` of every such operation, also after a restart. Both methods work offline. Aborting does not invalidate a signed PSBT: anyone who has it can still broadcast it. Abort only if the PSBT was never signed, or every signed copy is gone. If an end step fails with an unclear result, do not abort: the transaction may be on the network. Call the end step again with the same signed PSBT, or check the transaction's status. Do not abort everything on startup either, as another review may still be open.
+
 Aliases kept for the shared contract and older code: `initialize` (`init`), `unlock` (`goOnline`), `dispose` (`destroy`), `refreshWallet` (`refresh` without a result), `refreshTransfers(skipSync?)` (`refresh`) and `listOnchainTransfers` (`listTransfers`).
 
 ## Error handling

@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@9], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@10], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -60,6 +60,9 @@ int main(void) {
     NSDictionary *noMetadata = [RgbLibSwiftHelper execute:@"getAssetMetadata" params:@{@"handle":handle, @"assetId":@"rgb:smoke-asset"}];
     check([noMetadata[@"error"][@"code"] isEqual:@"RGB_LIB_AssetNotFound"], "Unknown asset metadata did not map to RGB_LIB_AssetNotFound");
     check([call(@"deleteTransfers", @{@"handle":handle, @"batchTransferIdx":NSNull.null, @"noAssetOnly":@NO}) isEqual:@NO], "deleteTransfers changed an empty wallet");
+    check([call(@"listPendingVanillaTxs", @{@"handle":handle}) count] == 0, "Unexpected pending vanilla transactions");
+    NSDictionary *notPending = [RgbLibSwiftHelper execute:@"abortPendingVanillaTx" params:@{@"handle":handle, @"txid":[@"" stringByPaddingToLength:64 withString:@"ab" startingAtIndex:0]}];
+    check([notPending[@"error"][@"code"] isEqual:@"RGB_LIB_CannotAbortPendingVanillaTx"], "Unknown pending transaction did not map to RGB_LIB_CannotAbortPendingVanillaTx");
     NSDictionary *missing = [RgbLibSwiftHelper execute:@"getAssetBalance" params:@{@"handle":handle, @"assetId":@"rgb:smoke-asset"}];
     check([missing[@"error"][@"code"] isEqual:@"RGB_LIB_AssetNotFound"], "Unknown asset did not map to RGB_LIB_AssetNotFound");
     NSDictionary *balance = call(@"getBtcBalance", @{@"handle":handle, @"skipSync":@YES});

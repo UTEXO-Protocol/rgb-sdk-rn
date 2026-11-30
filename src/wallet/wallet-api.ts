@@ -5,6 +5,7 @@ import type {
   BtcBalance,
   EstimateFeeResult,
   IBeginEndFlows,
+  IPendingVanillaTxs,
   IBitcoinWallet,
   IRgbAssets,
   IOnchainTransfers,
@@ -145,10 +146,13 @@ export interface BurnBeginResult extends EstimateFeeResult {
  * Prepare, approve and submit as separate steps. Store the signed PSBT before
  * calling an end step: after an interruption, call it again with the same
  * PSBT and it resolves with the result if the operation was already
- * submitted. To abandon a begun operation, call
- * `failTransfers({ batchTransferIdx })`.
+ * submitted. To abandon a begun RGB operation, call
+ * `failTransfers({ batchTransferIdx })`. To abandon `sendBtcBegin` or
+ * `createUtxosBegin`, call `abortPendingVanillaTx(txid)` (see core's
+ * `IPendingVanillaTxs` for when it is safe).
  */
-export interface RgbLibRnBeginEndFlows extends IBeginEndFlows {
+export interface RgbLibRnBeginEndFlows
+  extends IBeginEndFlows, IPendingVanillaTxs {
   /** Prepares a burn and reserves its inputs; nothing is signed or sent. */
   burnBegin(params: BurnParams): Promise<BurnBeginResult>;
   /** Broadcasts a burn signed after `burnBegin`. */

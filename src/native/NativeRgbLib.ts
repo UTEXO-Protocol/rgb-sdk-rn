@@ -120,6 +120,7 @@ export type NativeOperation = {
   batchTransferIdx: number;
   entropy: string;
 };
+export type NativePendingVanillaTx = { txid: string; type: string };
 export type NativeRuntimeInfo = {
   version: string;
   sourceRevision: string;
@@ -336,6 +337,9 @@ export interface Spec extends TurboModule {
     skipSync: boolean
   ): Promise<string>;
   sendBtcEnd(handle: string, signedPsbt: string): Promise<string>;
+  /** The begun BTC operations that still reserve their inputs; works offline. */
+  listPendingVanillaTxs(handle: string): Promise<NativePendingVanillaTx[]>;
+  abortPendingVanillaTx(handle: string, txid: string): Promise<void>;
   sendBegin(
     handle: string,
     invoice: string,

@@ -1866,6 +1866,21 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         { prepare: (params) => endInput('sendBtcEnd', params) },
         (native, handle, _params, v) => native.sendBtcEnd(handle, v.signedPsbt)
       ),
+    listPendingVanillaTxs: () =>
+      this.run('listPendingVanillaTxs', false, async (native, handle) =>
+        (await native.listPendingVanillaTxs(handle)).map(map.pendingVanillaTx)
+      ),
+    abortPendingVanillaTx: (txid) => {
+      if (typeof txid !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txid))
+        throw new ValidationError('txid must be 64 hex characters', 'txid');
+      return this.run(
+        'abortPendingVanillaTx',
+        false,
+        async (native, handle) => {
+          await native.abortPendingVanillaTx(handle, txid.toLowerCase());
+        }
+      );
+    },
     onchainSendBegin: (params) =>
       this.checked(
         'onchainSendBegin',

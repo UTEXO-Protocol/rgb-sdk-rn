@@ -30,7 +30,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAarProvenance() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(9, info["bridgeVersion"])
+    assertEquals(10, info["bridgeVersion"])
     assertTrue("version from the AAR asset", (info["version"] as String).isNotEmpty())
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
@@ -54,6 +54,8 @@ class RgbLibSessionStoreInstrumentationTest {
       assertEquals("WALLET_STORAGE_IN_USE", bridgeCode { store.execute("openWallet", params) })
       assertTrue((call("listAssets", mapOf("filterAssetSchemas" to emptyList<String>())) as List<*>).isEmpty())
       assertEquals("RGB_LIB_AssetNotFound", rgbLibCode { call("getAssetBalance", mapOf("assetId" to "rgb:smoke-asset")) })
+      assertTrue((call("listPendingVanillaTxs") as List<*>).isEmpty())
+      assertEquals("RGB_LIB_CannotAbortPendingVanillaTx", rgbLibCode { call("abortPendingVanillaTx", mapOf("txid" to "ab".repeat(32))) })
       val balance = call("getBtcBalance", mapOf("skipSync" to true)) as Map<String, Any?>
       assertEquals("0", (balance["vanilla"] as Map<*, *>)["settled"])
 

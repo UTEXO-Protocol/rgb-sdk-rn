@@ -3462,6 +3462,89 @@ test('begin steps send their positional arguments and never a dry run', async ()
   await wallet.dispose();
 });
 
+const PENDING_TXID = 'ab'.repeat(32);
+
+test('pending vanilla transactions are listed and aborted offline, watch-only too', async () => {
+  const seen = [];
+  const overrides = {
+    async listPendingVanillaTxs(...args) {
+      seen.push(['list', ...args]);
+      return ['CreateUtxos', 'SendBtc', 'Drain'].map((type) => ({
+        txid: PENDING_TXID,
+        type,
+      }));
+    },
+    async abortPendingVanillaTx(...args) {
+      seen.push(['abort', ...args]);
+      return null;
+    },
+  };
+  for (const watchOnly of [false, true]) {
+    seen.length = 0;
+    const { wallet: signing, native, calls } = fixture(overrides);
+    const wallet = watchOnly
+      ? new RgbLibRn(params, PUBLIC_KEYS, () => native)
+      : signing;
+    await wallet.init();
+    assert.deepEqual(await wallet.beginEnd.listPendingVanillaTxs(), [
+      { txid: PENDING_TXID, type: 'CreateUtxos' },
+      { txid: PENDING_TXID, type: 'SendBtc' },
+      { txid: PENDING_TXID, type: 'Drain' },
+    ]);
+    assert.equal(
+      await wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID.toUpperCase()),
+      undefined
+    );
+    assert.deepEqual(seen, [
+      ['list', 'handle-1'],
+      ['abort', 'handle-1', PENDING_TXID],
+    ]);
+    assert.ok(!calls.some((c) => c[0] === 'goOnline'));
+    await wallet.dispose();
+  }
+});
+
+test('abortPendingVanillaTx refuses a bad txid before native and keeps the rgb-lib error', async () => {
+  let aborts = 0;
+  const { wallet } = fixture({
+    async abortPendingVanillaTx() {
+      aborts += 1;
+      throw Object.assign(new Error('Pending vanilla TX cannot be aborted'), {
+        code: 'RGB_LIB_CannotAbortPendingVanillaTx',
+      });
+    },
+    async listPendingVanillaTxs() {
+      return [{ txid: PENDING_TXID, type: 'Unknown' }];
+    },
+  });
+  await assert.rejects(
+    wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID),
+    code('WALLET_NOT_INITIALIZED')
+  );
+  await wallet.init();
+  for (const txid of [undefined, null, 1, '', 'ab', `${PENDING_TXID}0`])
+    await assert.rejects(
+      wallet.beginEnd.abortPendingVanillaTx(txid),
+      code('INVALID_PARAMS')
+    );
+  assert.equal(aborts, 0);
+  await assert.rejects(
+    wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID),
+    (error) => {
+      assert.equal(error.code, 'NATIVE_ERROR');
+      assert.equal(error.operation, 'abortPendingVanillaTx');
+      assert.equal(error.cause.code, 'RGB_LIB_CannotAbortPendingVanillaTx');
+      return true;
+    }
+  );
+  assert.equal(aborts, 1);
+  await assert.rejects(
+    wallet.beginEnd.listPendingVanillaTxs(),
+    code('INVALID_NATIVE_RESPONSE')
+  );
+  await wallet.dispose();
+});
+
 test('skipSync: true is refused where rgb-lib cannot honor it, before native', async () => {
   const { wallet, calls } = await beginEndWallet();
   const before = calls.length;

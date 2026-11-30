@@ -96,6 +96,10 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun sendBtcEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("sendBtcEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
 
+  override fun listPendingVanillaTxs(handle: String, promise: Promise) = invoke("listPendingVanillaTxs", mapOf("handle" to handle), promise)
+
+  override fun abortPendingVanillaTx(handle: String, txid: String, promise: Promise) = invoke("abortPendingVanillaTx", mapOf("handle" to handle, "txid" to txid), promise)
+
   override fun sendBegin(handle: String, invoice: String, assetId: String?, amount: String?, witnessAmountSat: String?, witnessBlinding: String?, donation: Boolean, feeRate: String, minConfirmations: Double, senderTransportEndpoint: String, promise: Promise) = invoke("sendBegin", mapOf("handle" to handle, "invoice" to invoice, "assetId" to assetId, "amount" to amount, "witnessAmountSat" to witnessAmountSat, "witnessBlinding" to witnessBlinding, "donation" to donation, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "senderTransportEndpoint" to senderTransportEndpoint), promise)
 
   override fun sendEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("sendEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)

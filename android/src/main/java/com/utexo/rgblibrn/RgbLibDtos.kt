@@ -66,6 +66,13 @@ internal fun rgbDto(v: OperationResult): Map<String, Any?> {
   )
   return result
 }
+internal fun rgbDto(v: PendingVanillaTx): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid,
+    "type" to rgbEnum(v.type),
+  )
+  return result
+}
 internal fun rgbDto(v: BlockTime): Map<String, Any?> {
   val result = mutableMapOf<String, Any?>(
     "height" to v.height.toDouble(),

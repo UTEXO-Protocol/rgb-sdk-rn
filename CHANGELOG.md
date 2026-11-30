@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.0.0-beta.43 (unreleased)
+## 1.0.0-beta.44 (unreleased)
+
+__fixed__
+
+- Transfer history shows the right amount of outgoing transfers, in `listTransfers()`, `listTransfersByTxid()`, `listOnchainTransfers()` and WebRGB history. `amount` and `amountBaseUnits` of a send, burn, inflation or mint are now always the requested amount of that transfer. Before, a partial send or burn showed its change, and each transfer of an inflation of several amounts showed their total. A transfer that moves a right, not an amount, has no amount. Receives and issuances do not change, nor do `requestedAssignment` and `assignments`. Only the reported amount was wrong, not what was sent or burned: an app that stored amounts from the history should read them again. No native rebuild is needed.
+
+## 1.0.0-beta.43
 
 __fixed__
 

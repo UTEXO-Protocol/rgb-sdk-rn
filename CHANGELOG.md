@@ -2,7 +2,7 @@
 
 ## 1.0.0-beta.44 (unreleased)
 
-Needs `@utexo/rgb-sdk-core` with `IPendingVanillaTxs` (1.0.0-beta.12).
+Needs `@utexo/rgb-sdk-core` 1.0.0-beta.12.
 
 __added__
 
@@ -12,10 +12,16 @@ __added__
   - `getVssBackupInfo()` returns `backupExists`, `serverVersion`, `backupRequired` and `lastBackupError`. `backupRequired` is rgb-lib's flag (a local `exportBackup()` also resets it), or a `backupToVss()` that did not complete, which is kept on disk across restarts.
   - The VSS key comes from the mnemonic (core's derivation). The store is `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, so wallets of one mnemonic on other networks or witness versions keep their own backups, apart from the web wallet's `wallet_<masterFingerprint>`. The backup password is derived from the mnemonic as well, so the mnemonic alone restores. Watch-only wallets reject with `UNSUPPORTED_CAPABILITY`.
   - Encryption (HKDF-SHA256 and XChaCha20-Poly1305) and SigsAuth tokens are tested against vectors from `rgb-lib-wasm`'s Rust code. The backup is one value under `backup/wallet/<masterFingerprint>/<network>`, with the fingerprint inside the ciphertext, as in `rgb-lib-wasm` 1.0.0-beta.7. Uploads and downloads are limited to 256 MB.
-  - Options: `vssUrl` (default the UTEXO server, `DEFAULT_VSS_SERVER_URL`; `null` turns VSS off; off on regtest unless set) and `vss` (an explicit `{ serverUrl, storeId, signingKey }`, not with `vssUrl`). Construction and `init()` make no VSS call, and nothing uploads automatically.
+  - Options: `vssUrl` (default the UTEXO server, `DEFAULT_VSS_SERVER_URL`; `null` turns VSS off; off on regtest and `signet_custom` unless set) and `vss` (an explicit `{ serverUrl, storeId, signingKey }`, not with `vssUrl`). Construction and `init()` make no VSS call, and nothing uploads automatically.
   - New error codes: `VSS_BACKUP_NOT_FOUND`, `VSS_VERSION_CONFLICT`, `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`, `INVALID_BACKUP`.
 - `beginEnd.listPendingVanillaTxs()` and `beginEnd.abortPendingVanillaTx(txid)` (core's `IPendingVanillaTxs`). `sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. If the user declines, abort releases them, which `failTransfers` does not do. Get the txid from the begin's PSBT with core's `getPsbtTxid(psbt)`. Both methods work offline and on a watch-only wallet. Abort rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_CannotAbortPendingVanillaTx`) when no such operation is pending. It does not invalidate a signed PSBT.
+- Network `signet_custom`: a signet with its own challenge (rgb-lib's `SignetCustom`). It has no default endpoints: set the indexer and the proxy. The other networks, `utexo` included, do not change.
 - The native bridge version is now 10 (it was 8): rebuild the app.
+
+__changed__
+
+- `decodeRGBInvoice()` returns `signet_custom` for a custom signet (`sbc`) invoice; it returned `utexo`. Invoices of `utexo` wallets are `sb` ones and still decode as `signet`.
+- Types: `Network` includes `signet_custom`, and `DEFAULT_INDEXER_URLS` and `DEFAULT_TRANSPORT_ENDPOINTS` are keyed by `DefaultEndpointNetwork`, which does not.
 
 __fixed__
 

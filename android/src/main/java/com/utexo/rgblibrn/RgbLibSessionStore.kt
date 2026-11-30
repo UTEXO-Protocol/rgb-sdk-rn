@@ -88,6 +88,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     "testnet4" -> BitcoinNetwork.TESTNET4
     "signet" -> BitcoinNetwork.SIGNET
     "regtest" -> BitcoinNetwork.REGTEST
+    "signet_custom" -> BitcoinNetwork.SIGNET_CUSTOM
     "utexo" -> BitcoinNetwork.SIGNET_CUSTOM
     else -> fail("Unsupported Bitcoin network")
   }

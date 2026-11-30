@@ -27,8 +27,8 @@ export interface RgbLibRnOptions {
   allowRecklessSchemas?: boolean;
   /**
    * VSS server of `backupToVss()` / `restoreFromVss()`. Default
-   * `DEFAULT_VSS_SERVER_URL`, except on regtest, where VSS is off unless a
-   * URL is given; `null` turns VSS off. The store is
+   * `DEFAULT_VSS_SERVER_URL`, except on regtest and signet_custom, where VSS
+   * is off unless this or `vss` is set; `null` turns VSS off. The store is
    * `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, and the
    * signing key and backup password come from the mnemonic. Construction
    * and `init()` make no VSS call.
@@ -159,6 +159,7 @@ const NETWORKS: readonly string[] = [
   'testnet4',
   'regtest',
   'signet',
+  'signet_custom',
   'utexo',
 ];
 
@@ -216,7 +217,13 @@ export function validateWalletParams(params: RgbLibRnParams) {
 /** How the wallet gets its VSS identity; resolved once, in the constructor. */
 export type VssSetting =
   /** `reason` goes into the error of a VSS call on a wallet with VSS off. */
-  | { kind: 'off'; reason: 'vssUrl: null' | 'regtest without vssUrl' }
+  | {
+      kind: 'off';
+      reason:
+        | 'vssUrl: null'
+        | 'regtest without vssUrl'
+        | 'signet_custom without vssUrl';
+    }
   | { kind: 'derived'; serverUrl: string }
   | { kind: 'explicit'; config: Readonly<VssBackupConfig> };
 
@@ -244,10 +251,10 @@ export function resolveVss(params: RgbLibRnOptions): VssSetting {
   }
   if (vssUrl === null) return { kind: 'off', reason: 'vssUrl: null' };
   if (vssUrl === undefined)
-    // A regtest wallet would upload to the production server: off unless
-    // the app names a server.
-    return params.network === 'regtest'
-      ? { kind: 'off', reason: 'regtest without vssUrl' }
+    // A regtest or custom signet wallet would upload to the production
+    // server: off unless the app names a server.
+    return params.network === 'regtest' || params.network === 'signet_custom'
+      ? { kind: 'off', reason: `${params.network} without vssUrl` }
       : { kind: 'derived', serverUrl: DEFAULT_VSS_SERVER_URL };
   return {
     kind: 'derived',

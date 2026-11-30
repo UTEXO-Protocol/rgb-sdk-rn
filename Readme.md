@@ -189,7 +189,7 @@ await wallet.init();
 await wallet.restoreFromVss(); // { overwrite: true } replaces a wallet that has local data
 ```
 
-- The default server is UTEXO's (`DEFAULT_VSS_SERVER_URL`). Set `vssUrl` for another one, or `vssUrl: null` to turn VSS off. On `regtest`, VSS is off unless `vssUrl` is set.
+- The default server is UTEXO's (`DEFAULT_VSS_SERVER_URL`). Set `vssUrl` for another one, or `vssUrl: null` to turn VSS off. On `regtest` and `signet_custom`, VSS is off unless `vssUrl` or `vss` is set.
 - The VSS key, the store (`wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, for example `wallet_73c5da0a_utexo_taproot_rn`) and the backup password come from the mnemonic, so the mnemonic alone restores the wallet. Each network and witness version has its own store, apart from the web wallet's, so these wallets do not overwrite each other's backup. Two installs of the same wallet share a store; see the next point. A watch-only wallet cannot use VSS (`UNSUPPORTED_CAPABILITY`).
 - `backupToVss()` replaces only the version this wallet last uploaded or restored. When the server has another one (a new install that has not restored, or another install that uploaded since), it rejects with `VSS_VERSION_CONFLICT` and the server copy stays. The wallet keeps working, but its new changes are not backed up: tell the user. Retrying does not help, and `restoreFromVss({ overwrite: true })` discards what only this install has. A wallet restored from a local backup file also has no known version. This protects the backup; it does not make it safe to use one wallet on several devices at once.
 - A lost response is not a conflict: call `backupToVss()` again, and the wallet recognizes its own upload.
@@ -200,7 +200,7 @@ await wallet.restoreFromVss(); // { overwrite: true } replaces a wallet that has
 
 ## Configuration
 
-Each network has default endpoints. Override them in the constructor, or per call with `goOnline(params)`, which takes the same fields:
+Each network except `regtest` and `signet_custom` has default endpoints. Override them in the constructor, or per call with `goOnline(params)`, which takes the same fields:
 
 ```ts
 const wallet = new RgbLibRn(
@@ -223,7 +223,9 @@ const wallet = new RgbLibRn(
 | `evmMintLockBlocks`      | `{ min: 1200, max: 28800 }` per chain  | Mint lock window the wallet accepts, in blocks of that chain     |
 | `proxyAuthKeys`          | none                                   | Proxy endpoint → 32-byte hex key                                 |
 
-`regtest` has no defaults: set the indexer and proxy in the constructor, or call `goOnline(params)` first.
+For `regtest` and `signet_custom`, set the indexer and proxy in the constructor, or call `goOnline(params)` first.
+
+`signet_custom` is a signet with its own challenge (rgb-lib's `SignetCustom`). Keys and addresses are the same as on `signet`, but its RGB invoices and assets are separate from those of `signet` and `utexo`. There is no challenge setting, and every signet has the same genesis block, so rgb-lib cannot tell one custom signet from another: check the indexer URL, and use a separate `storageDirPath` for each.
 
 Wallet options are set in the constructor only:
 
@@ -232,7 +234,7 @@ Wallet options are set in the constructor only:
 | `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                      |
 | `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                       |
 | `reuseAddresses`        | `false`     | Return one pinned address instead of a new one on each call                                                                                                                                                                                                                           |
-| `vssUrl`                | UTEXO       | VSS backup server; the UTEXO server (`DEFAULT_VSS_SERVER_URL`) by default, off on `regtest`; `null` turns VSS off                                                                                                                                                                     |
+| `vssUrl`                | UTEXO       | VSS backup server; the UTEXO server (`DEFAULT_VSS_SERVER_URL`) by default, off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                                                     |
 | `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the mnemonic; not with `vssUrl`                                                                                                                                                         |
 | `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema |
 
@@ -382,7 +384,7 @@ try {
 | `INVALID_PARAMS`, `INVALID_CONFIG`         | A parameter or the configuration is invalid                           |
 | `INSUFFICIENT_FUNDS`                       | Not enough BTC, free UTXOs or asset balance                           |
 | `ASSET_NOT_FOUND`                          | The wallet does not hold this asset                                   |
-| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest`, configure endpoints                |
+| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest` and `signet_custom`, configure endpoints                |
 | `WALLET_STORAGE_IN_USE`                    | The directory is open in another session or belongs to another wallet |
 | `WALLET_STORAGE_NOT_EMPTY`                 | The directory holds other files; use a separate empty one             |
 | `WALLET_INVALID_STATE`                     | The call is not allowed in the current lifecycle state                |

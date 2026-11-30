@@ -108,7 +108,8 @@ async function hasLocalData(native: Spec, handle: string): Promise<boolean> {
 /**
  * Reads that sync first need a connection. With `skipSync: true` they read
  * the stored state, which native rgb-lib allows without one: so they work
- * offline, also on networks without default endpoints (regtest).
+ * offline, also on networks without default endpoints (regtest and
+ * signet_custom).
  */
 const syncs = (options: { skipSync?: boolean } | null | undefined) =>
   !skipSyncOf(options?.skipSync);

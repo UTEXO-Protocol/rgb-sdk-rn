@@ -248,6 +248,7 @@ test('native chain selection preserves public network names across open and reop
   for (const [network, nativeNetwork] of [
     ['utexo', 'signet'],
     ['signet', 'signet'],
+    ['signet_custom', 'signet_custom'],
     ['mainnet', 'mainnet'],
     ['testnet', 'testnet'],
     ['testnet4', 'testnet4'],
@@ -289,6 +290,66 @@ test('native chain selection preserves public network names across open and reop
     );
     await wallet.dispose();
   }
+});
+const nativeInvoice = (network) => ({
+  recipientId: 'recipient',
+  assetId: null,
+  assetSchema: null,
+  assignment: { type: 'Any', amount: null },
+  assignmentName: null,
+  network,
+  expirationTimestamp: null,
+  transportEndpoints: [],
+  publicKey: null,
+  encryption: 'Optional',
+  unknownQueryParams: [],
+});
+test('invoices: the bridge\'s "utexo" is signet_custom; utexo invoices stay signet', async () => {
+  for (const [walletNetwork, bridged, expected] of [
+    ['signet_custom', 'utexo', 'signet_custom'],
+    ['signet_custom', 'signet', 'signet'],
+    ['utexo', 'signet', 'signet'],
+    ['utexo', 'utexo', 'signet_custom'],
+    ['signet', 'signet', 'signet'],
+  ]) {
+    const { wallet } = networkFixture(
+      walletNetwork,
+      {},
+      { decodeInvoice: async () => nativeInvoice(bridged) }
+    );
+    await wallet.init();
+    const decoded = await wallet.decodeRGBInvoice({ invoice: 'rgb:x' });
+    assert.equal(decoded.network, expected);
+    await wallet.dispose();
+  }
+});
+test('signet_custom has no default endpoints and rejects incomplete settings', async () => {
+  assert.equal(getNetworkDefaults('signet_custom'), undefined);
+  const indexerUrl = 'https://esplora.example.com';
+  const proxyEndpoint = 'rpc://proxy.example.com/json-rpc';
+  const create = (connection) =>
+    networkFixture('signet_custom', connection).wallet;
+  assert.throws(() => create({ indexerUrl }), code('INVALID_CONFIG'));
+  assert.throws(() => create({ proxyEndpoint }), code('INVALID_CONFIG'));
+
+  const offline = networkFixture('signet_custom');
+  await offline.wallet.init();
+  await assert.rejects(offline.wallet.getBtcBalance(), code('WALLET_OFFLINE'));
+  await assert.rejects(offline.wallet.goOnline(), code('INVALID_CONFIG'));
+  await offline.wallet.goOnline({ indexerUrl, proxyEndpoint });
+  await offline.wallet.dispose();
+
+  const configured = create({ indexerUrl, proxyEndpoint });
+  await configured.init();
+  await configured.goOnline();
+  await configured.dispose();
+
+  for (const network of ['signetcustom', 'signet-custom', 'SignetCustom'])
+    assert.throws(
+      () => networkFixture(network),
+      code('INVALID_CONFIG'),
+      network
+    );
 });
 test('utexo rejects a custom-signet native identity instead of treating it as standard signet', async () => {
   const { wallet, calls } = publicWalletFixture(
@@ -3760,7 +3821,14 @@ test('allowRecklessSchemas: true opens a mainnet wallet with every schema', asyn
 });
 
 test('allowRecklessSchemas: other networks always open with every schema', async () => {
-  for (const network of ['regtest', 'testnet', 'testnet4', 'signet', 'utexo'])
+  for (const network of [
+    'regtest',
+    'testnet',
+    'testnet4',
+    'signet',
+    'signet_custom',
+    'utexo',
+  ])
     for (const flag of [undefined, false, true]) {
       const { wallet, calls } = networkFixture(network, {
         allowRecklessSchemas: flag,

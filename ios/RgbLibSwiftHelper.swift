@@ -88,6 +88,7 @@ private func rgbNetworkFromName(_ name: String) throws -> RGBLib.BitcoinNetwork 
   case "testnet4": return .testnet4
   case "signet": return .signet
   case "regtest": return .regtest
+  case "signet_custom": return .signetCustom
   case "utexo": return .signetCustom
   default: throw rgbInvalid("Unsupported Bitcoin network")
   }

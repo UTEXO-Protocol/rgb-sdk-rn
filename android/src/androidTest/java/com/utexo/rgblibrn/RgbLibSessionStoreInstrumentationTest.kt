@@ -102,6 +102,20 @@ class RgbLibSessionStoreInstrumentationTest {
       // JS maps the public "utexo" deployment to native "signet" before openWallet.
       assertTrue("Standard signet invoice must use sb, not sbc", (foreign["invoice"] as String).contains("/sb:"))
       assertEquals("signet", (call("decodeInvoice", mapOf("invoice" to foreign["invoice"])) as Map<*, *>)["network"])
+      // signet_custom is rgb-lib's SignetCustom: sbc invoices, which the bridge names "utexo".
+      val customParams = params + mapOf("dataDir" to root.resolve("signet-custom").path, "network" to "signet_custom")
+      val custom = store.execute("openWallet", customParams) as String
+      try {
+        assertEquals("signet_custom", (store.execute("getWalletIdentity", mapOf("handle" to custom)) as Map<*, *>)["network"])
+        assertTrue((store.execute("getAddress", mapOf("handle" to custom, "rotate" to false)) as String).startsWith("tb1"))
+        val customReceive = store.execute("receive", mapOf(
+          "handle" to custom, "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
+          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+        )) as Map<String, Any?>
+        assertTrue("Custom signet invoice must use sbc", (customReceive["invoice"] as String).contains("/sbc:"))
+        assertEquals("utexo", (call("decodeInvoice", mapOf("invoice" to customReceive["invoice"])) as Map<*, *>)["network"])
+      } finally { store.execute("closeWallet", mapOf("handle" to custom)) }
+      assertEquals("WALLET_PROFILE_MISMATCH", bridgeCode { store.execute("openWallet", customParams + ("network" to "signet")) })
       // Old custom-signet profiles must not be silently reopened on standard signet.
       val legacyParams = params + mapOf("dataDir" to root.resolve("legacy-utexo").path, "network" to "utexo")
       store.execute("closeWallet", mapOf("handle" to store.execute("openWallet", legacyParams)))

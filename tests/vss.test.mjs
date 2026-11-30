@@ -31,6 +31,7 @@ import {
   RGB_LIB_VERSION,
   RGB_LIB_REVISION,
   RGB_LIB_BRIDGE_VERSION,
+  resolveVss,
 } from '../lib/module/wallet/rgb-lib/config.js';
 import { deriveVssSigningKeyFromMnemonic } from '@utexo/rgb-sdk-core';
 import { HDKey } from '@scure/bip32';
@@ -1172,12 +1173,18 @@ test('VSS errors are public engine errors', async () => {
   );
 });
 
-test('VSS is off on regtest without vssUrl and with vssUrl: null', async () => {
-  for (const vssUrl of [undefined, null]) {
+test('VSS is off on regtest and signet_custom without vssUrl, and with vssUrl: null', async () => {
+  for (const [network, vssUrl] of [
+    ['regtest', undefined],
+    ['signet_custom', undefined],
+    ['regtest', null],
+  ]) {
     const native = nativeWallet();
+    const identity = await native.getWalletIdentity();
+    native.getWalletIdentity = async () => ({ ...identity, network });
     const wallet = new RgbLibRn(
       {
-        network: 'regtest',
+        network,
         storageDirPath: STORAGE,
         ...online,
         ...(vssUrl === null ? { vssUrl } : {}),
@@ -1194,9 +1201,29 @@ test('VSS is off on regtest without vssUrl and with vssUrl: null', async () => {
       await assert.rejects(call(), (e) => {
         assert.equal(e.code, 'INVALID_CONFIG');
         assert.match(e.message, /VSS backup is off/);
+        assert.match(
+          e.message,
+          vssUrl === null
+            ? /vssUrl: null/
+            : new RegExp(`${network} without vssUrl`)
+        );
         return true;
       });
   }
+});
+
+test('signet_custom uses the VSS server the app sets', () => {
+  const params = { network: 'signet_custom', storageDirPath: STORAGE };
+  const vssUrl = 'http://vss.test/vss';
+  assert.deepEqual(resolveVss({ ...params, vssUrl }), {
+    kind: 'derived',
+    serverUrl: vssUrl,
+  });
+  const vss = { serverUrl: vssUrl, storeId: 's', signingKey: 'ab'.repeat(32) };
+  assert.deepEqual(resolveVss({ ...params, vss }), {
+    kind: 'explicit',
+    config: vss,
+  });
 });
 
 test('VSS options are checked at construction, without secrets in messages', () => {

@@ -455,9 +455,11 @@ export function invoice(
           ] as const,
           'invoice schema'
         );
+  // The bridge names rgb-lib's SignetCustom "utexo". The SDK's utexo runs on
+  // rgb-lib's Signet, so its invoices come as "signet".
   const network = known<BitcoinNetwork>(
-    value.network,
-    ['mainnet', 'testnet', 'testnet4', 'regtest', 'signet', 'utexo'],
+    value.network === 'utexo' ? 'signet_custom' : value.network,
+    ['mainnet', 'testnet', 'testnet4', 'regtest', 'signet', 'signet_custom'],
     'invoice network'
   );
   return {

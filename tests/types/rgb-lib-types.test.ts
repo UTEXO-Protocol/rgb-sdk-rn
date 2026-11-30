@@ -147,6 +147,10 @@ export function flatConstructorParams(keys: RgbLibRnKeys) {
     keys
   );
   new RgbLibRn(
+    { network: 'signet_custom', storageDirPath: '/wallets/d' },
+    keys
+  );
+  new RgbLibRn(
     {
       network: 'signet',
       storageDirPath: '/wallets/c',

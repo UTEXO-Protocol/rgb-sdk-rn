@@ -132,6 +132,35 @@ int main(void) {
     check([foreign[@"invoice"] containsString:@"/sb:"], "Standard signet invoice must use sb, not sbc");
     check([call(@"decodeInvoice", @{@"handle":signet, @"invoice":foreign[@"invoice"]})[@"network"] isEqual:@"signet"], "Signet invoice decoded as another network");
     call(@"closeWallet", @{@"handle":signet});
+    // signet_custom is rgb-lib's SignetCustom: sbc invoices, which the bridge names "utexo".
+    NSMutableDictionary *customParams = [params mutableCopy];
+    customParams[@"dataDir"] = [base stringByAppendingPathComponent:@"signet-custom"];
+    customParams[@"network"] = @"signet_custom";
+    NSString *custom = call(@"openWallet", customParams);
+    NSDictionary *customIdentity = call(@"getWalletIdentity", @{@"handle":custom});
+    check([customIdentity[@"network"] isEqual:@"signet_custom"], "Custom signet identity has another network");
+    check([call(@"getAddress", @{@"handle":custom, @"rotate":@NO}) hasPrefix:@"tb1"], "Custom signet address must be tb1");
+    NSDictionary *customReceive = call(@"receive", @{
+      @"handle":custom, @"witness":@YES, @"assetId":NSNull.null,
+      @"amount":@"5", @"expirationTimestamp":expiry,
+      @"transportEndpoints":@[], @"minConfirmations":@1
+    });
+    check([customReceive[@"invoice"] containsString:@"/sbc:"], "Custom signet invoice must use sbc");
+    check([call(@"decodeInvoice", @{@"handle":custom, @"invoice":customReceive[@"invoice"]})[@"network"] isEqual:@"utexo"], "Custom signet invoice decoded as another network");
+    NSMutableDictionary *customSend = [sendParams mutableCopy];
+    [customSend addEntriesFromDictionary:@{@"handle":custom, @"invoice":foreign[@"invoice"], @"amount":@"5"}];
+    check([[RgbLibSwiftHelper execute:@"send" params:customSend][@"error"][@"message"] isEqual:@"Invoice network does not match wallet"], "Custom signet wallet accepted a signet invoice");
+    call(@"closeWallet", @{@"handle":custom});
+    custom = call(@"openWallet", customParams);
+    check([customIdentity isEqual:call(@"getWalletIdentity", @{@"handle":custom})], "Custom signet identity changed on reopen");
+    call(@"closeWallet", @{@"handle":custom});
+    customParams[@"network"] = @"signet";
+    check([[RgbLibSwiftHelper execute:@"openWallet" params:customParams][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Custom signet storage was reused on standard signet");
+    // The same from a standard signet wallet (what the SDK's utexo opens).
+    signet = call(@"openWallet", signetParams);
+    [customSend addEntriesFromDictionary:@{@"handle":signet, @"invoice":customReceive[@"invoice"]}];
+    check([[RgbLibSwiftHelper execute:@"send" params:customSend][@"error"][@"message"] isEqual:@"Invoice network does not match wallet"], "Signet wallet accepted a custom signet invoice");
+    call(@"closeWallet", @{@"handle":signet});
     // Old custom-signet profiles must not be silently reopened on standard signet.
     NSMutableDictionary *legacyUtexoParams = [params mutableCopy];
     legacyUtexoParams[@"dataDir"] = [base stringByAppendingPathComponent:@"legacy-utexo"];

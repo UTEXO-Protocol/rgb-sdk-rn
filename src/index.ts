@@ -162,6 +162,7 @@ export {
 export type {
   // Crypto types
   Network,
+  DefaultEndpointNetwork,
   PsbtType,
   NetworkVersions,
   Descriptors,

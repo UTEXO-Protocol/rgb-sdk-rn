@@ -2,6 +2,18 @@
 
 ## 1.0.0-beta.44 (unreleased)
 
+__added__
+
+- VSS cloud backup (core's `VssBackupApi`, `VssRestoreApi`, `VssBackupInfoApi`), alongside local backups. The methods are the same as `RgbLibWeb`'s; uploads are explicit only, and a backup restores only with this engine.
+  - `backupToVss()` uploads the wallet's encrypted backup and returns the new server version. It replaces only the version this wallet last uploaded or restored, and rejects with `VSS_VERSION_CONFLICT` otherwise, so a new install that has not restored, or one behind the server, cannot overwrite the backup. The known version is kept on disk with the wallet: a VSS restore sets it, a rolled back restore brings the previous one back, and a restore from a local backup clears it. An upload whose response was lost is recognized by the next one.
+  - `restoreFromVss({ overwrite? })` replaces the wallet with the server copy, after `init()` and before the wallet connects (`WALLET_INVALID_STATE` otherwise). It refuses a wallet with local data unless `overwrite: true`. The previous wallet is kept until the restored one opens: a failed restore, or a restored wallet that does not open (`INVALID_BACKUP`), keeps it, also when the app is killed during the restore.
+  - `getVssBackupInfo()` returns `backupExists`, `serverVersion`, `backupRequired` and `lastBackupError`. `backupRequired` is rgb-lib's flag (a local `exportBackup()` also resets it), or a `backupToVss()` that did not complete, which is kept on disk across restarts.
+  - The VSS key comes from the mnemonic (core's derivation). The store is `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, so wallets of one mnemonic on other networks or witness versions keep their own backups, apart from the web wallet's `wallet_<masterFingerprint>`. The backup password is derived from the mnemonic as well, so the mnemonic alone restores. Watch-only wallets reject with `UNSUPPORTED_CAPABILITY`.
+  - Encryption (HKDF-SHA256 and XChaCha20-Poly1305) and SigsAuth tokens are tested against vectors from `rgb-lib-wasm`'s Rust code. The backup is one value under `backup/wallet/<masterFingerprint>/<network>`, with the fingerprint inside the ciphertext, as in `rgb-lib-wasm` 1.0.0-beta.7. Uploads and downloads are limited to 256 MB.
+  - Options: `vssUrl` (default the UTEXO server, `DEFAULT_VSS_SERVER_URL`; `null` turns VSS off; off on regtest unless set) and `vss` (an explicit `{ serverUrl, storeId, signingKey }`, not with `vssUrl`). Construction and `init()` make no VSS call, and nothing uploads automatically.
+  - New error codes: `VSS_BACKUP_NOT_FOUND`, `VSS_VERSION_CONFLICT`, `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`, `INVALID_BACKUP`.
+  - The native bridge version is now 9 (`backupInfo`, `setVssState`, `restoreBackupBytes`): rebuild the app.
+
 __fixed__
 
 - Transfer history shows the right amount of outgoing transfers, in `listTransfers()`, `listTransfersByTxid()`, `listOnchainTransfers()` and WebRGB history. `amount` and `amountBaseUnits` of a send, burn, inflation or mint are now always the requested amount of that transfer. Before, a partial send or burn showed its change, and each transfer of an inflation of several amounts showed their total. A transfer that moves a right, not an amount, has no amount. Receives and issuances do not change, nor do `requestedAssignment` and `assignments`. Only the reported amount was wrong, not what was sent or burned: an app that stored amounts from the history should read them again. No native rebuild is needed.

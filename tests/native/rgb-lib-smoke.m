@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@8], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@9], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -186,7 +186,100 @@ int main(void) {
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring exported bytes");
     check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Address changed after restoring exported bytes");
+
+    // backupInfo, and restoreBackupBytes replacing the closed wallet (VSS restore).
+    NSDictionary *info = call(@"backupInfo", @{@"handle":handle});
+    check([info[@"required"] isKindOfClass:NSNumber.class] && [info[@"vssState"] isEqual:NSNull.null], "backupInfo returned unexpected values");
+    call(@"setVssState", @{@"handle":handle, @"state":@"known-old"});
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "backupInfo missed the VSS state");
+    // A backup made now has this state inside; a restore must not bring it back.
+    NSString *withState = call(@"exportBackup", @{@"handle":handle, @"password":@"smoke-test-password"});
+    NSString *fingerprint = call(@"getWalletIdentity", @{@"handle":handle})[@"masterFingerprint"];
+    NSString *rotated = call(@"getAddress", @{@"handle":handle, @"rotate":@YES});
+    check(![rotated isEqual:address], "Rotation kept the backed-up address");
+    NSDictionary *replace = @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":byteRestored, @"replaceFingerprint":fingerprint, @"vssState":@"known-new"};
+    NSDictionary *inUse = [RgbLibSwiftHelper execute:@"restoreBackupBytes" params:replace];
+    check([inUse[@"error"][@"code"] isEqual:@"WALLET_STORAGE_IN_USE"], "A replacing restore ran on an open wallet");
     call(@"closeWallet", @{@"handle":handle});
+    NSMutableDictionary *wrongReplace = [replace mutableCopy];
+    wrongReplace[@"password"] = @"wrong";
+    check([[RgbLibSwiftHelper execute:@"restoreBackupBytes" params:wrongReplace][@"error"][@"code"] isEqual:@"RGB_LIB_WrongPassword"], "Wrong password did not fail the replacing restore");
+    NSMutableDictionary *otherWallet = [replace mutableCopy];
+    otherWallet[@"replaceFingerprint"] = @"ffffffff";
+    check([[RgbLibSwiftHelper execute:@"restoreBackupBytes" params:otherWallet][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Replaced a wallet with another fingerprint");
+    handle = call(@"openWallet", params);
+    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "A failed restore changed the wallet");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "A failed restore or a reopen changed the VSS state");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A restored wallet that does not open: the previous one comes back.
+    NSString *walletDir = [byteRestored stringByAppendingPathComponent:fingerprint];
+    NSString *previous = [byteRestored stringByAppendingPathComponent:@".restore-previous"];
+    call(@"restoreBackupBytes", replace);
+    check([fm fileExistsAtPath:previous], "The previous wallet was not kept until the restored one opens");
+    for (NSString *name in [fm subpathsOfDirectoryAtPath:walletDir error:nil]) {
+      NSString *path = [walletDir stringByAppendingPathComponent:name];
+      BOOL isDir = NO;
+      if ([fm fileExistsAtPath:path isDirectory:&isDir] && !isDir && ![name hasSuffix:@"rgb-sdk-profile.json"])
+        [[@"not a database" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
+    }
+    NSDictionary *rolledBack = [RgbLibSwiftHelper execute:@"openWallet" params:params];
+    check([rolledBack[@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A restored wallet that does not open was kept");
+    check(![fm fileExistsAtPath:previous], "Rollback left the set-aside directory");
+    handle = call(@"openWallet", params);
+    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Rollback did not bring the previous wallet back");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "Rollback did not bring the previous VSS state back");
+    call(@"closeWallet", @{@"handle":handle});
+
+    call(@"restoreBackupBytes", replace);
+    NSArray *tmpLeft = [[fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'rgb-backup-'"]];
+    check(tmpLeft.count == 0, "restoreBackupBytes left a temporary backup file");
+    handle = call(@"openWallet", params);
+    NSArray *afterReplace = [fm contentsOfDirectoryAtPath:byteRestored error:nil];
+    check(![afterReplace containsObject:@".restore"] && ![afterReplace containsObject:@".restore-previous"], "Opening the restored wallet left staging directories");
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after a replacing restore");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Replacing restore kept the newer address");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-new"], "Replacing restore did not install its VSS state");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A replacing restore killed after setting the wallet aside: open puts it back.
+    [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
+    check([fm moveItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil], "Could not simulate an interrupted restore");
+    handle = call(@"openWallet", params);
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Open did not recover the set-aside wallet");
+    check(![fm fileExistsAtPath:previous], "Recovery left the set-aside directory");
+    call(@"closeWallet", @{@"handle":handle});
+    // Killed after installing the new wallet: it opens, so open drops the old one.
+    [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
+    [fm copyItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil];
+    handle = call(@"openWallet", params);
+    check(![fm fileExistsAtPath:previous], "Recovery kept the replaced wallet");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // restoreBackupBytes into an empty directory, as restoreBackup.
+    NSString *bytesFresh = [base stringByAppendingPathComponent:@"bytes-fresh"];
+    call(@"restoreBackupBytes", @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":bytesFresh, @"replaceFingerprint":NSNull.null});
+    params[@"dataDir"] = bytesFresh;
+    handle = call(@"openWallet", params);
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring bytes");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A local restore (from bytes or a file) of a backup that has a VSS state
+    // inside: the wallet has none, so it cannot replace the server copy.
+    NSString *stateFile = [base stringByAppendingPathComponent:@"with-state.backup"];
+    [[[NSData alloc] initWithBase64EncodedString:withState options:0] writeToFile:stateFile atomically:YES];
+    NSString *stateBytes = [base stringByAppendingPathComponent:@"state-bytes"];
+    NSString *statePath = [base stringByAppendingPathComponent:@"state-file"];
+    call(@"restoreBackupBytes", @{@"backupBase64":withState, @"password":@"smoke-test-password", @"dataDir":stateBytes, @"replaceFingerprint":NSNull.null, @"vssState":NSNull.null});
+    call(@"restoreBackup", @{@"dataDir":statePath, @"backupPath":stateFile, @"password":@"smoke-test-password"});
+    for (NSString *dir in @[stateBytes, statePath]) {
+      params[@"dataDir"] = dir;
+      handle = call(@"openWallet", params);
+      check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The backup with a VSS state did not restore");
+      check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:NSNull.null], "A local restore brought a VSS state back");
+      call(@"closeWallet", @{@"handle":handle});
+    }
+    params[@"dataDir"] = byteRestored;
 
     // Watch-only: public keys from the profile, no mnemonic.
     NSDictionary *profile = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[restored stringByAppendingPathComponent:@"rgb-sdk-profile.json"]] options:0 error:nil];

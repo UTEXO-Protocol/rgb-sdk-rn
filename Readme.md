@@ -172,6 +172,32 @@ await restoreBackupFromFile({ filePath, password, dataDir: storageDirPath });
 
 A backup restores only with this engine; backups made by other engines do not open here. The earlier names `createBackup({ backupPath })` and `restoreFromBackup({ backupFilePath })` still work and are deprecated.
 
+### Cloud backup (VSS)
+
+The wallet can also keep its backup on a VSS server, in addition to local backups. Upload after each transfer:
+
+```ts
+await wallet.backupToVss(); // the new server version
+const info = await wallet.getVssBackupInfo();
+// { backupExists, serverVersion, backupRequired, lastBackupError }
+```
+
+On a new install, open the wallet with the same mnemonic, then restore before anything connects it:
+
+```ts
+await wallet.init();
+await wallet.restoreFromVss(); // { overwrite: true } replaces a wallet that has local data
+```
+
+- The default server is UTEXO's (`DEFAULT_VSS_SERVER_URL`). Set `vssUrl` for another one, or `vssUrl: null` to turn VSS off. On `regtest`, VSS is off unless `vssUrl` is set.
+- The VSS key, the store (`wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, for example `wallet_73c5da0a_utexo_taproot_rn`) and the backup password come from the mnemonic, so the mnemonic alone restores the wallet. Each network and witness version has its own store, apart from the web wallet's, so these wallets do not overwrite each other's backup. Two installs of the same wallet share a store; see the next point. A watch-only wallet cannot use VSS (`UNSUPPORTED_CAPABILITY`).
+- `backupToVss()` replaces only the version this wallet last uploaded or restored. When the server has another one (a new install that has not restored, or another install that uploaded since), it rejects with `VSS_VERSION_CONFLICT` and the server copy stays. The wallet keeps working, but its new changes are not backed up: tell the user. Retrying does not help, and `restoreFromVss({ overwrite: true })` discards what only this install has. A wallet restored from a local backup file also has no known version. This protects the backup; it does not make it safe to use one wallet on several devices at once.
+- A lost response is not a conflict: call `backupToVss()` again, and the wallet recognizes its own upload.
+- The upload is the wallet's encrypted backup, encrypted again with the VSS key, as one value in one request. It restores only with this engine, not with `@utexo/rgb-sdk-web`. A backup over 256 MB is refused. `getVssBackupInfo()` downloads the stored backup to read its version.
+- `restoreFromVss()` works only after `init()` and before the wallet connects (`WALLET_INVALID_STATE`). Without `overwrite: true` it refuses a wallet that already has assets, transfers, UTXOs or transactions. If the restore fails, or the restored wallet does not open (`INVALID_BACKUP`), the previous wallet stays; it is deleted only once the restored wallet has opened.
+- `backupRequired` is `true` when the wallet changed since its last backup (rgb-lib's flag; a local `exportBackup()` also resets it), or when a `backupToVss()` did not complete. The second is kept on disk, so a failed or interrupted upload still reads as due after a restart. `lastBackupError` is the error of this session's last failed upload.
+- Construction and `init()` make no VSS call; nothing is uploaded automatically.
+
 ## Configuration
 
 Each network has default endpoints. Override them in the constructor, or per call with `goOnline(params)`, which takes the same fields:
@@ -206,6 +232,8 @@ Wallet options are set in the constructor only:
 | `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                      |
 | `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                       |
 | `reuseAddresses`        | `false`     | Return one pinned address instead of a new one on each call                                                                                                                                                                                                                           |
+| `vssUrl`                | UTEXO       | VSS backup server; the UTEXO server (`DEFAULT_VSS_SERVER_URL`) by default, off on `regtest`; `null` turns VSS off                                                                                                                                                                     |
+| `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the mnemonic; not with `vssUrl`                                                                                                                                                         |
 | `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema |
 
 The second constructor argument is the keys: a mnemonic string, a sync or async reader, an object with `getMnemonic()`, or account public keys alone for a watch-only wallet.
@@ -288,6 +316,9 @@ All methods are async except `getNetwork()`, `isDisposed()` and the `capabilitie
 | `exportBackupToFile(params)`             | Writes an encrypted backup file                              |
 | `exportBackup(params)`                   | The same encrypted backup as bytes                           |
 | `restoreBackupFromFile(params)`          | Function export: unpacks a backup into an empty directory    |
+| `backupToVss()`                          | Uploads the encrypted backup to VSS; returns the version     |
+| `restoreFromVss(options?)`               | Replaces the wallet with its VSS backup, before connecting   |
+| `getVssBackupInfo()`                     | Whether the server has a backup, its version, and the flags  |
 | `getBfaCapabilities()`                   | Whether this build and wallet can burn and read consignments |
 | `burn(params)`                           | Burns RGB assets                                             |
 | `getConsignment(assetId, txid)`          | A transfer's consignment as a string                         |
@@ -347,6 +378,10 @@ try {
 | `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                               |
 | `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet       |
 | `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error            |
+| `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                          |
+| `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS    |
+| `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed       |
+| `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged       |
 
 Prefer `isEngineError` to `instanceof`: it also works when the app bundles two copies of the SDK.
 

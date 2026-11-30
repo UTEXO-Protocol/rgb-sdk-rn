@@ -30,7 +30,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAarProvenance() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(7, info["bridgeVersion"])
+    assertEquals(9, info["bridgeVersion"])
     assertTrue("version from the AAR asset", (info["version"] as String).isNotEmpty())
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
@@ -136,9 +136,44 @@ class RgbLibSessionStoreInstrumentationTest {
       call("closeWallet"); active = null
       val byteRestore = mapOf("dataDir" to root.resolve("byte-restored").path, "backupPath" to byteBackup.path, "password" to "smoke-test-password")
       store.execute("restoreBackup", byteRestore)
-      active = store.execute("openWallet", params + ("dataDir" to byteRestore["dataDir"])) as String
+      val replaced = params + ("dataDir" to byteRestore["dataDir"])
+      active = store.execute("openWallet", replaced) as String
       assertEquals(identity, call("getWalletIdentity"))
       assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+
+      // The VSS state lives with the wallet, and no restore brings back the one in a backup.
+      fun vssState() = (call("backupInfo") as Map<*, *>)["vssState"]
+      assertEquals(null, vssState())
+      call("setVssState", mapOf("state" to "known-old"))
+      assertEquals("known-old", vssState())
+      val withState = call("exportBackup", mapOf("password" to "smoke-test-password")) as String
+      val rotated = call("getAddress", mapOf("rotate" to true))
+      call("closeWallet"); active = null
+      val fingerprint = (identity as Map<*, *>)["masterFingerprint"] as String
+      val replace = mapOf(
+        "backupBase64" to withState, "password" to "smoke-test-password", "dataDir" to byteRestore["dataDir"],
+        "replaceFingerprint" to fingerprint, "vssState" to "known-new"
+      )
+      assertEquals("RGB_LIB_WrongPassword", rgbLibCode { store.execute("restoreBackupBytes", replace + ("password" to "wrong")) })
+      // A restored wallet that does not open: the previous one and its state come back.
+      store.execute("restoreBackupBytes", replace)
+      val walletDir = File(byteRestore["dataDir"] as String, fingerprint)
+      walletDir.walkTopDown().filter { it.isFile && it.name != "rgb-sdk-profile.json" }.forEach { it.writeText("not a database") }
+      assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
+      active = store.execute("openWallet", replaced) as String
+      assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+      assertEquals("known-old", vssState())
+      call("closeWallet"); active = null
+      store.execute("restoreBackupBytes", replace)
+      active = store.execute("openWallet", replaced) as String
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals("known-new", vssState())
+      call("closeWallet"); active = null
+      val local = root.resolve("state-restored").path
+      store.execute("restoreBackupBytes", replace + mapOf("dataDir" to local, "replaceFingerprint" to null, "vssState" to null))
+      active = store.execute("openWallet", params + ("dataDir" to local)) as String
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(null, vssState())
     } finally {
       if (active != null) call("closeWallet")
       root.deleteRecursively()

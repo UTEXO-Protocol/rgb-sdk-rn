@@ -94,6 +94,13 @@ private func rgbNetworkFromName(_ name: String) throws -> RGBLib.BitcoinNetwork 
 }
 private let rgbProfileName = "rgb-sdk-profile.json"
 private let rgbLockName = ".rgb-sdk.lock"
+/// rgb-lib restores into this staging directory first.
+private let rgbStageName = ".restore"
+/// The wallet directory a replacing restore set aside; see `recover`.
+private let rgbPreviousName = ".restore-previous"
+/// The text of `setVssState`, in the wallet directory. rgb-lib's backups
+/// include it; `stage` drops it.
+private let rgbVssStateName = "rgb-sdk-vss.json"
 private final class RgbLibLease {
   let root: URL
   private var descriptor: Int32 = -1
@@ -199,6 +206,7 @@ public final class RgbLibSwiftHelper: NSObject {
       "accountXpubColored": keys.colored
     ]
     let lease = try RgbLibLease(p.string("dataDir"))
+    let pending = try recover(lease)
     let marker = lease.root.appendingPathComponent(rgbProfileName)
     var profile = expected
     var created = false
@@ -217,10 +225,20 @@ public final class RgbLibSwiftHelper: NSObject {
     }
     let session: RgbLibSession
     do {
-      let wallet = try RGBLib.Wallet(
-        walletData: RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: rgbNetworkFromName(net), databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless),
-        keys: RGBLib.SinglesigKeys(accountXpubVanilla: keys.vanilla, accountXpubColored: keys.colored, vanillaKeychain: nil, masterFingerprint: keys.fingerprint, mnemonic: mnemonic, witnessVersion: witness)
-      )
+      let wallet: RGBLib.Wallet
+      do {
+        wallet = try RGBLib.Wallet(
+          walletData: RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: rgbNetworkFromName(net), databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless),
+          keys: RGBLib.SinglesigKeys(accountXpubVanilla: keys.vanilla, accountXpubColored: keys.colored, vanillaKeychain: nil, masterFingerprint: keys.fingerprint, mnemonic: mnemonic, witnessVersion: witness)
+        )
+      } catch {
+        guard pending else { throw error }
+        // The restored wallet does not open: the previous one is still there.
+        try rollback(lease)
+        throw RgbBridgeFailure(code: "RESTORE_ROLLED_BACK", message: "The restored wallet does not open; the previous wallet was put back")
+      }
+      // The restored wallet opens: the previous one can go.
+      if pending { try FileManager.default.removeItem(at: lease.root.appendingPathComponent(rgbPreviousName)) }
       session = RgbLibSession(wallet: wallet, lease: lease, profile: profile, reuse: try p.bool("reuseAddresses"))
       try session.save()
     } catch {
@@ -238,16 +256,52 @@ public final class RgbLibSwiftHelper: NSObject {
     registry.lock(); sessions[handle] = session; registry.unlock()
     return handle
   }
-  private static func restore(_ p: RgbParams) throws {
-    let lease = try RgbLibLease(p.string("dataDir"))
+  /// The state a replacing restore left. Every step of `replaceWallet` is a
+  /// rename, so `.restore-previous` holds the old wallet directory and
+  /// profile, and the state is one of: the old wallet set aside and none
+  /// installed (the app was killed midway: put it back), or both present.
+  /// Both present is a restore not yet opened: returns `true`, and `open`
+  /// keeps the restored wallet once it opens, or calls `rollback`.
+  private static func recover(_ lease: RgbLibLease) throws -> Bool {
     let fm = FileManager.default
-    guard try fm.contentsOfDirectory(atPath: lease.root.path).allSatisfy({ $0 == rgbLockName }) else {
-      throw RgbBridgeFailure(code: "WALLET_STORAGE_NOT_EMPTY", message: "Restore requires an empty directory")
+    let previous = lease.root.appendingPathComponent(rgbPreviousName)
+    guard fm.fileExists(atPath: previous.path) else { return false }
+    try? fm.removeItem(at: lease.root.appendingPathComponent(rgbStageName))
+    let aside = try asideWallets(previous)
+    if !aside.isEmpty && aside.allSatisfy({ fm.fileExists(atPath: lease.root.appendingPathComponent($0.lastPathComponent).path) }) {
+      return true
     }
-    let stage = lease.root.appendingPathComponent(".restore")
+    try rollback(lease)
+    return false
+  }
+  private static func asideWallets(_ previous: URL) throws -> [URL] {
+    try FileManager.default.contentsOfDirectory(at: previous, includingPropertiesForKeys: [.isDirectoryKey])
+      .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+  }
+  /// Puts the wallet and profile a replacing restore set aside back in place.
+  private static func rollback(_ lease: RgbLibLease) throws {
+    let fm = FileManager.default
+    let previous = lease.root.appendingPathComponent(rgbPreviousName)
+    for old in try asideWallets(previous) {
+      let target = lease.root.appendingPathComponent(old.lastPathComponent)
+      if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+      try fm.moveItem(at: old, to: target)
+    }
+    let profile = previous.appendingPathComponent(rgbProfileName)
+    if fm.fileExists(atPath: profile.path) {
+      try Data(contentsOf: profile).write(to: lease.root.appendingPathComponent(rgbProfileName), options: .atomic)
+    }
+    try fm.removeItem(at: previous)
+  }
+  /// Restores the backup into the staging directory and checks its profile.
+  /// The VSS state in the backup is replaced by `vssState` (or removed), so
+  /// the state is installed and rolled back together with the wallet.
+  private static func stage(_ lease: RgbLibLease, backupPath: String, password: String, vssState: String?) throws -> (dir: URL, profile: [String: Any]) {
+    let fm = FileManager.default
+    let stage = lease.root.appendingPathComponent(rgbStageName)
+    try? fm.removeItem(at: stage)
     try fm.createDirectory(at: stage, withIntermediateDirectories: false)
-    defer { try? fm.removeItem(at: stage) }
-    try RGBLib.restoreBackup(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: stage.path)
+    try RGBLib.restoreBackup(backupPath: backupPath, password: password, dataDir: stage.path)
     let dirs = try fm.contentsOfDirectory(at: stage, includingPropertiesForKeys: nil).filter { fm.fileExists(atPath: $0.appendingPathComponent(rgbProfileName).path) }
     guard dirs.count == 1,
       let profile = try JSONSerialization.jsonObject(with: Data(contentsOf: dirs[0].appendingPathComponent(rgbProfileName))) as? [String: Any] else {
@@ -258,8 +312,84 @@ public final class RgbLibSwiftHelper: NSObject {
       fingerprint.allSatisfy({ $0.isHexDigit }), dirs[0].lastPathComponent == fingerprint else {
       throw RgbBridgeFailure(code: "BACKUP_PROFILE_MISMATCH", message: "Invalid backup profile")
     }
-    try fm.moveItem(at: dirs[0], to: lease.root.appendingPathComponent(fingerprint))
-    try JSONSerialization.data(withJSONObject: profile).write(to: lease.root.appendingPathComponent(rgbProfileName), options: .atomic)
+    let state = dirs[0].appendingPathComponent(rgbVssStateName)
+    if fm.fileExists(atPath: state.path) { try fm.removeItem(at: state) }
+    if let vssState { try Data(vssState.utf8).write(to: state, options: .atomic) }
+    return (dirs[0], profile)
+  }
+  private static func restore(backupPath: String, password: String, dataDir: String, vssState: String? = nil) throws {
+    let lease = try RgbLibLease(dataDir)
+    let fm = FileManager.default
+    guard try fm.contentsOfDirectory(atPath: lease.root.path).allSatisfy({ $0 == rgbLockName }) else {
+      throw RgbBridgeFailure(code: "WALLET_STORAGE_NOT_EMPTY", message: "Restore requires an empty directory")
+    }
+    defer { try? fm.removeItem(at: lease.root.appendingPathComponent(rgbStageName)) }
+    let staged = try stage(lease, backupPath: backupPath, password: password, vssState: vssState)
+    try fm.moveItem(at: staged.dir, to: lease.root.appendingPathComponent(staged.dir.lastPathComponent))
+    try JSONSerialization.data(withJSONObject: staged.profile).write(to: lease.root.appendingPathComponent(rgbProfileName), options: .atomic)
+  }
+  /// Replaces the closed wallet `fingerprint` in `dataDir` with a backup of the
+  /// same wallet. The SDK profile stays: the backup must have the same wallet
+  /// id. The old wallet directory and profile are moved aside and the
+  /// restored one moved into place. The old one stays until `open` has opened
+  /// the restored wallet; see `recover`.
+  private static func replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) throws {
+    let lease = try RgbLibLease(dataDir)
+    let fm = FileManager.default
+    // A restore that was never opened is dropped for the previous wallet.
+    if try recover(lease) { try rollback(lease) }
+    let marker = lease.root.appendingPathComponent(rgbProfileName)
+    guard fm.fileExists(atPath: marker.path),
+      let current = try JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? [String: Any],
+      let name = current["masterFingerprint"] as? String, let id = current["id"] as? String else {
+      throw RgbBridgeFailure(code: "WALLET_NOT_INITIALIZED", message: "No wallet to replace in this directory")
+    }
+    guard name.lowercased() == fingerprint.lowercased() else {
+      throw RgbBridgeFailure(code: "WALLET_PROFILE_MISMATCH", message: "Storage belongs to a different wallet")
+    }
+    defer { try? fm.removeItem(at: lease.root.appendingPathComponent(rgbStageName)) }
+    let staged = try stage(lease, backupPath: backupPath, password: password, vssState: vssState)
+    guard staged.profile["id"] as? String == id, staged.dir.lastPathComponent.lowercased() == name.lowercased() else {
+      throw RgbBridgeFailure(code: "BACKUP_PROFILE_MISMATCH", message: "The backup belongs to a different wallet")
+    }
+    let walletDir = lease.root.appendingPathComponent(name)
+    let previous = lease.root.appendingPathComponent(rgbPreviousName)
+    try fm.createDirectory(at: previous, withIntermediateDirectories: false)
+    try JSONSerialization.data(withJSONObject: current).write(to: previous.appendingPathComponent(rgbProfileName), options: .atomic)
+    let aside = previous.appendingPathComponent(name)
+    if fm.fileExists(atPath: walletDir.path) {
+      do { try fm.moveItem(at: walletDir, to: aside) } catch {
+        try? fm.removeItem(at: previous)
+        throw error
+      }
+    }
+    do { try fm.moveItem(at: staged.dir, to: walletDir) } catch {
+      if fm.fileExists(atPath: aside.path) { try fm.moveItem(at: aside, to: walletDir) }
+      try? fm.removeItem(at: previous)
+      throw error
+    }
+    // The profile keeps the fields the app's parameters are checked against;
+    // the cached address is the restored wallet's.
+    var merged = current
+    merged["cachedAddress"] = staged.profile["cachedAddress"]
+    try JSONSerialization.data(withJSONObject: merged).write(to: marker, options: .atomic)
+  }
+  /// A backup given as base64, through a private temporary file that is always deleted.
+  private static func restoreBytes(_ p: RgbParams) throws {
+    guard let bytes = Data(base64Encoded: try p.string("backupBase64")) else { throw rgbInvalid("Invalid backup encoding") }
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("rgb-backup-\(UUID().uuidString)", isDirectory: true)
+    do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+      throw RgbBridgeFailure(code: "NATIVE_ERROR", message: "Cannot create a temporary backup directory")
+    }
+    defer { try? fm.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("wallet.backup")
+    try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+    if let replace = p.optional("replaceFingerprint") {
+      try replaceWallet(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), fingerprint: replace, vssState: p.optional("vssState"))
+    } else {
+      try restore(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), vssState: p.optional("vssState"))
+    }
   }
   /// rgb-lib writes backups only to a file: use a private temporary one and always delete it.
   private static func exportBackup(_ s: RgbLibSession, password: String) throws -> String {
@@ -339,9 +469,10 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 8, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 9, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
-    case "restoreBackup": try restore(p); return NSNull()
+    case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
+    case "restoreBackupBytes": try restoreBytes(p); return NSNull()
     default: break
     }
     let handle = try p.string("handle")
@@ -466,6 +597,15 @@ public final class RgbLibSwiftHelper: NSObject {
     case "getNetworkInfo": return ["network": s.profile["network"]!, "blockHeight": NSNull()]
     case "backup": try s.save(); try w.backup(backupPath: p.string("backupPath"), password: p.string("password")); return NSNull()
     case "exportBackup": return try exportBackup(s, password: p.string("password"))
+    case "backupInfo":
+      let file = URL(fileURLWithPath: w.getWalletDir()).appendingPathComponent(rgbVssStateName)
+      // An unreadable state is not "none": the SDK reads "" as damaged.
+      let state: Any = FileManager.default.fileExists(atPath: file.path) ? (try? String(contentsOf: file, encoding: .utf8)) ?? "" : NSNull()
+      return ["required": try w.backupInfo(), "vssState": state]
+    case "setVssState":
+      let file = URL(fileURLWithPath: w.getWalletDir()).appendingPathComponent(rgbVssStateName)
+      try Data(p.string("state").utf8).write(to: file, options: .atomic)
+      return NSNull()
     case "getConsignmentPath": return try consignment(s, p).path
     case "getConsignment": return try Data(contentsOf: consignment(s, p)).base64EncodedString()
     default: throw rgbInvalid("Unknown native operation")

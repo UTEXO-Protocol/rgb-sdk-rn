@@ -13,6 +13,7 @@ import type {
   Network,
   TransferKind,
   Unspent,
+  VssBackupInfo,
   WalletBackupResponse,
   WalletCapabilities,
 } from '@utexo/rgb-sdk-core';
@@ -108,6 +109,19 @@ export interface WalletBackup {
     backupPath: string;
     password: string;
   }): Promise<WalletBackupResponse>;
+}
+/** Backup to a VSS server (core's VssBackupApi, VssRestoreApi, VssBackupInfoApi). */
+export interface WalletVss {
+  /** Uploads the wallet state now; returns the new server version. */
+  backupToVss(): Promise<number>;
+  /**
+   * Replaces the local wallet state with the server copy. Only after
+   * `init()` and before the wallet connects; on a wallet with local data
+   * only with `overwrite: true`.
+   */
+  restoreFromVss(options?: { overwrite?: boolean }): Promise<void>;
+  /** What the server holds for this wallet. */
+  getVssBackupInfo(): Promise<VssBackupInfo>;
 }
 export interface WalletBfa {
   getBfaCapabilities(): Promise<BfaCapabilities>;
@@ -225,6 +239,7 @@ export interface OnchainWalletBackend<T> {
   rgb: WalletRgb;
   history: WalletHistory;
   backup: WalletBackup;
+  vss: WalletVss;
   bfa: WalletBfa;
   network: WalletNetwork;
   maintenance: WalletMaintenance;

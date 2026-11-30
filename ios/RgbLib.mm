@@ -230,5 +230,17 @@ RCT_EXPORT_MODULE(RgbLib)
 - (void)restoreBackup:(NSString *)backupPath password:(NSString *)password dataDir:(NSString *)dataDir resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self invoke:@"restoreBackup" params:@{@"backupPath": backupPath ?: [NSNull null], @"password": password ?: [NSNull null], @"dataDir": dataDir ?: [NSNull null]} resolve:resolve reject:reject];
 }
+
+- (void)backupInfo:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"backupInfo" params:@{@"handle": handle ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)setVssState:(NSString *)handle state:(NSString *)state resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"setVssState" params:@{@"handle": handle ?: [NSNull null], @"state": state ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)restoreBackupBytes:(NSString *)backupBase64 password:(NSString *)password dataDir:(NSString *)dataDir replaceFingerprint:(NSString *)replaceFingerprint vssState:(NSString *)vssState resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"restoreBackupBytes" params:@{@"backupBase64": backupBase64 ?: [NSNull null], @"password": password ?: [NSNull null], @"dataDir": dataDir ?: [NSNull null], @"replaceFingerprint": replaceFingerprint ?: [NSNull null], @"vssState": vssState ?: [NSNull null]} resolve:resolve reject:reject];
+}
 @end
 #endif

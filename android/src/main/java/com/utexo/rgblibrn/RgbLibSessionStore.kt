@@ -91,11 +91,12 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     "utexo" -> BitcoinNetwork.SIGNET_CUSTOM
     else -> fail("Unsupported Bitcoin network")
   }
-  private fun write(file: File, profile: JSONObject) {
+  private fun write(file: File, text: String) {
     val pending = File(file.parentFile, file.name + ".tmp")
-    FileOutputStream(pending).use { it.write(profile.toString().toByteArray(Charsets.UTF_8)); it.fd.sync() }
-    if (!pending.renameTo(file)) throw java.io.IOException("Cannot save wallet profile")
+    FileOutputStream(pending).use { it.write(text.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+    if (!pending.renameTo(file)) throw java.io.IOException("Cannot save ${file.name}")
   }
+  private fun write(file: File, profile: JSONObject) = write(file, profile.toString())
   private fun save(s: Session) {
     write(File(s.wallet.getWalletDir(), PROFILE), s.profile)
     write(File(s.lease.root, PROFILE), s.profile)
@@ -136,6 +137,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     var wallet: Wallet? = null
     var created = false
     try {
+      val pending = recover(lease)
       val marker = File(lease.root, PROFILE)
       val profile = if (marker.exists()) JSONObject(marker.readText()) else expected
       if (expected.keys().asSequence().any { profile.opt(it)?.toString() != expected.get(it).toString() })
@@ -146,10 +148,20 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         write(marker, expected)
         created = true
       }
-      wallet = Wallet(
-        WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas")),
-        SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness)
-      )
+      wallet = try {
+        Wallet(
+          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas")),
+          SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness)
+        )
+      } catch (error: Exception) {
+        if (!pending) throw error
+        // The restored wallet does not open: the previous one is still there.
+        rollback(lease)
+        throw RgbLibBridgeError("RESTORE_ROLLED_BACK", "The restored wallet does not open; the previous wallet was put back")
+      }
+      // The restored wallet opens: the previous one can go.
+      if (pending && !File(lease.root, PREVIOUS).deleteRecursively())
+        throw java.io.IOException("Cannot remove the replaced wallet")
       val session = Session(wallet, lease, profile, p.getBoolean("reuseAddresses"))
       save(session)
       val handle = UUID.randomUUID().toString()
@@ -164,24 +176,127 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       throw error
     }
   }
-  private fun restore(p: JSONObject) {
-    Lease(File(p.getString("dataDir"))).use { lease ->
+  /**
+   * The state a replacing restore left. Every step of [replaceWallet] is a
+   * rename, so [PREVIOUS] holds the old wallet directory and profile, and the
+   * state is one of: the old wallet set aside and none installed (the app was
+   * killed midway: put it back), or both present. Both present is a restore
+   * not yet opened: returns `true`, and [open] keeps the restored wallet once
+   * it opens, or calls [rollback].
+   */
+  private fun recover(lease: Lease): Boolean {
+    val previous = File(lease.root, PREVIOUS)
+    if (!previous.exists()) return false
+    File(lease.root, STAGE).deleteRecursively()
+    val aside = previous.listFiles().orEmpty().filter { it.isDirectory }
+    if (aside.isNotEmpty() && aside.all { File(lease.root, it.name).exists() }) return true
+    rollback(lease)
+    return false
+  }
+  /** Puts the wallet and profile a replacing restore set aside back in place. */
+  private fun rollback(lease: Lease) {
+    val previous = File(lease.root, PREVIOUS)
+    for (old in previous.listFiles().orEmpty().filter { it.isDirectory }) {
+      val target = File(lease.root, old.name)
+      if (target.exists() && !target.deleteRecursively()) throw java.io.IOException("Cannot recover the previous wallet")
+      if (!old.renameTo(target)) throw java.io.IOException("Cannot recover the previous wallet")
+    }
+    val profile = File(previous, PROFILE)
+    if (profile.isFile) write(File(lease.root, PROFILE), JSONObject(profile.readText()))
+    if (!previous.deleteRecursively()) throw java.io.IOException("Cannot recover the previous wallet")
+  }
+  /**
+   * Restores the backup into the staging directory and checks its profile.
+   * The VSS state in the backup is replaced by [vssState] (or removed), so
+   * the state is installed and rolled back together with the wallet.
+   */
+  private fun stage(lease: Lease, backupPath: String, password: String, vssState: String?): Pair<File, JSONObject> {
+    val stage = File(lease.root, STAGE)
+    stage.deleteRecursively()
+    if (!stage.mkdir()) throw java.io.IOException("Cannot create restore staging directory")
+    restoreBackup(backupPath, password, stage.path)
+    val dirs = stage.listFiles().orEmpty().filter { it.isDirectory && File(it,PROFILE).isFile }
+    if (dirs.size != 1) throw RgbLibBridgeError("BACKUP_PROFILE_MISSING", "Backup does not contain an SDK RGB Lib profile")
+    val profile = JSONObject(File(dirs[0],PROFILE).readText())
+    val fingerprint = profile.getString("masterFingerprint")
+    if (profile.getInt("formatVersion") != 1 || profile.getString("backend") != "rgb-lib" ||
+      !Regex("[a-fA-F0-9]{8}").matches(fingerprint) || dirs[0].name != fingerprint)
+      throw RgbLibBridgeError("BACKUP_PROFILE_MISMATCH", "Invalid backup profile")
+    val state = File(dirs[0], VSS_STATE)
+    if (state.exists() && !state.delete()) throw java.io.IOException("Cannot remove the backup's VSS state")
+    if (vssState != null) write(state, vssState)
+    return dirs[0] to profile
+  }
+  private fun restore(backupPath: String, password: String, dataDir: String, vssState: String? = null) {
+    Lease(File(dataDir)).use { lease ->
       if (lease.root.listFiles().orEmpty().any { it.name != LOCK })
         throw RgbLibBridgeError("WALLET_STORAGE_NOT_EMPTY", "Restore requires an empty directory")
-      val stage = File(lease.root, ".restore")
-      if (!stage.mkdir()) throw java.io.IOException("Cannot create restore staging directory")
       try {
-        restoreBackup(p.getString("backupPath"), p.getString("password"), stage.path)
-        val dirs = stage.listFiles().orEmpty().filter { it.isDirectory && File(it,PROFILE).isFile }
-        if (dirs.size != 1) throw RgbLibBridgeError("BACKUP_PROFILE_MISSING", "Backup does not contain an SDK RGB Lib profile")
-        val profile = JSONObject(File(dirs[0],PROFILE).readText())
-        val fingerprint = profile.getString("masterFingerprint")
-        if (profile.getInt("formatVersion") != 1 || profile.getString("backend") != "rgb-lib" ||
-          !Regex("[a-fA-F0-9]{8}").matches(fingerprint) || dirs[0].name != fingerprint)
-          throw RgbLibBridgeError("BACKUP_PROFILE_MISMATCH", "Invalid backup profile")
-        if (!dirs[0].renameTo(File(lease.root,fingerprint))) throw java.io.IOException("Cannot install restored wallet")
+        val (dir, profile) = stage(lease, backupPath, password, vssState)
+        if (!dir.renameTo(File(lease.root,dir.name))) throw java.io.IOException("Cannot install restored wallet")
         write(File(lease.root,PROFILE),profile)
-      } finally { stage.deleteRecursively() }
+      } finally { File(lease.root, STAGE).deleteRecursively() }
+    }
+  }
+  /**
+   * Replaces the closed wallet [fingerprint] in [dataDir] with a backup of the
+   * same wallet. The SDK profile stays: the backup must have the same wallet
+   * id. The old wallet directory and profile are set aside and the restored
+   * one renamed into place. The old one stays until [open] has opened the
+   * restored wallet; see [recover].
+   */
+  private fun replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) {
+    Lease(File(dataDir)).use { lease ->
+      // A restore that was never opened is dropped for the previous wallet.
+      if (recover(lease)) rollback(lease)
+      val marker = File(lease.root, PROFILE)
+      if (!marker.isFile) throw RgbLibBridgeError("WALLET_NOT_INITIALIZED", "No wallet to replace in this directory")
+      val current = JSONObject(marker.readText())
+      val name = current.getString("masterFingerprint")
+      if (!name.equals(fingerprint, ignoreCase = true))
+        throw RgbLibBridgeError("WALLET_PROFILE_MISMATCH", "Storage belongs to a different wallet")
+      try {
+        val (dir, profile) = stage(lease, backupPath, password, vssState)
+        if (profile.getString("id") != current.getString("id") || !dir.name.equals(name, ignoreCase = true))
+          throw RgbLibBridgeError("BACKUP_PROFILE_MISMATCH", "The backup belongs to a different wallet")
+        val walletDir = File(lease.root, name)
+        val previous = File(lease.root, PREVIOUS)
+        if (!previous.mkdir()) throw java.io.IOException("Cannot set the current wallet aside")
+        write(File(previous, PROFILE), current)
+        val aside = File(previous, name)
+        if (walletDir.exists() && !walletDir.renameTo(aside)) {
+          previous.delete()
+          throw java.io.IOException("Cannot set the current wallet aside")
+        }
+        if (!dir.renameTo(walletDir)) {
+          if (aside.exists() && !aside.renameTo(walletDir)) throw java.io.IOException("Cannot put the previous wallet back")
+          previous.deleteRecursively()
+          throw java.io.IOException("Cannot install restored wallet")
+        }
+        // The profile keeps the fields the app's parameters are checked
+        // against; the cached address is the restored wallet's.
+        val merged = JSONObject(current.toString())
+        if (profile.isNull("cachedAddress")) merged.remove("cachedAddress")
+        else merged.put("cachedAddress", profile.get("cachedAddress"))
+        write(marker, merged)
+      } finally { File(lease.root, STAGE).deleteRecursively() }
+    }
+  }
+  /** A backup given as base64, through a private temporary file that is always deleted. */
+  private fun restoreBytes(p: JSONObject) {
+    val bytes = try { Base64.decode(p.getString("backupBase64"), Base64.NO_WRAP) }
+      catch (_: IllegalArgumentException) { fail("Invalid backup encoding") }
+    val dir = File(System.getProperty("java.io.tmpdir"), "rgb-backup-${UUID.randomUUID()}")
+    if (!dir.mkdirs()) throw RgbLibBridgeError("NATIVE_ERROR", "Cannot create a temporary backup directory")
+    try {
+      val file = File(dir, "wallet.backup")
+      FileOutputStream(file).use { it.write(bytes); it.fd.sync() }
+      val replace = optional(p, "replaceFingerprint")
+      val vssState = optional(p, "vssState")
+      if (replace == null) restore(file.path, p.getString("password"), p.getString("dataDir"), vssState)
+      else replaceWallet(file.path, p.getString("password"), p.getString("dataDir"), replace, vssState)
+    } finally {
+      dir.deleteRecursively()
     }
   }
   /** rgb-lib writes backups only to a file: use a private temporary one and always delete it. */
@@ -251,10 +366,11 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 8,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 9,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
-      "restoreBackup" -> { restore(p); return null }
+      "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }
+      "restoreBackupBytes" -> { restoreBytes(p); return null }
     }
     val handle = p.getString("handle")
     val s = synchronized(registry) { sessions[handle] } ?: throw RgbLibBridgeError("WALLET_NOT_INITIALIZED","Unknown or closed wallet")
@@ -364,6 +480,13 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "getNetworkInfo" -> mapOf("network" to s.profile.getString("network"),"blockHeight" to null)
       "backup" -> { save(s); w.backup(p.getString("backupPath"),p.getString("password")); null }
       "exportBackup" -> exportBackup(s,p.getString("password"))
+      "backupInfo" -> {
+        val file = File(w.getWalletDir(),VSS_STATE)
+        // An unreadable state is not "none": the SDK reads "" as damaged.
+        val state = if (!file.exists()) null else try { file.readText() } catch (_: java.io.IOException) { "" }
+        mapOf("required" to w.backupInfo(),"vssState" to state)
+      }
+      "setVssState" -> { write(File(w.getWalletDir(),VSS_STATE),p.getString("state")); null }
       "getConsignmentPath" -> consignment(s,p).path
       "getConsignment" -> Base64.encodeToString(consignment(s,p).readBytes(),Base64.NO_WRAP)
       else -> fail("Unknown native operation")
@@ -372,5 +495,14 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
   companion object {
     private const val PROFILE="rgb-sdk-profile.json"
     private const val LOCK=".rgb-sdk.lock"
+    /** rgb-lib restores into this staging directory first. */
+    private const val STAGE=".restore"
+    /** The wallet directory a replacing restore set aside; see [recover]. */
+    private const val PREVIOUS=".restore-previous"
+    /**
+     * The text of `setVssState`, in the wallet directory. rgb-lib's backups
+     * include it; [stage] drops it.
+     */
+    private const val VSS_STATE="rgb-sdk-vss.json"
   }
 }

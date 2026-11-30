@@ -42,3 +42,26 @@ export function decodeNativeBase64(value: unknown, field: string): Uint8Array {
     throw invalid();
   return bytes;
 }
+
+/** Standard padded base64, for bytes sent to the native bridge. */
+export function encodeBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  // Built in pieces: one long string concatenation is slow on Hermes.
+  for (let start = 0; start < bytes.length; start += 3 * 4096) {
+    let out = '';
+    const end = Math.min(start + 3 * 4096, bytes.length);
+    for (let i = start; i < end; i += 3) {
+      const a = bytes[i]!;
+      const b = i + 1 < end ? bytes[i + 1]! : 0;
+      const c = i + 2 < end ? bytes[i + 2]! : 0;
+      const triple = (a << 16) | (b << 8) | c;
+      out +=
+        ALPHABET[(triple >> 18) & 63]! +
+        ALPHABET[(triple >> 12) & 63]! +
+        (i + 1 < end ? ALPHABET[(triple >> 6) & 63]! : '=') +
+        (i + 2 < end ? ALPHABET[triple & 63]! : '=');
+    }
+    parts.push(out);
+  }
+  return parts.join('');
+}

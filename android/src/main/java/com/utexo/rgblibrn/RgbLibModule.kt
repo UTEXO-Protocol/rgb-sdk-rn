@@ -135,5 +135,11 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
   override fun exportBackup(handle: String, password: String, promise: Promise) = invoke("exportBackup", mapOf("handle" to handle, "password" to password), promise)
 
   override fun restoreBackup(backupPath: String, password: String, dataDir: String, promise: Promise) = invoke("restoreBackup", mapOf("backupPath" to backupPath, "password" to password, "dataDir" to dataDir), promise)
+
+  override fun backupInfo(handle: String, promise: Promise) = invoke("backupInfo", mapOf("handle" to handle), promise)
+
+  override fun setVssState(handle: String, state: String, promise: Promise) = invoke("setVssState", mapOf("handle" to handle, "state" to state), promise)
+
+  override fun restoreBackupBytes(backupBase64: String, password: String, dataDir: String, replaceFingerprint: String?, vssState: String?, promise: Promise) = invoke("restoreBackupBytes", mapOf("backupBase64" to backupBase64, "password" to password, "dataDir" to dataDir, "replaceFingerprint" to replaceFingerprint, "vssState" to vssState), promise)
   companion object { const val NAME = "RgbLib" }
 }

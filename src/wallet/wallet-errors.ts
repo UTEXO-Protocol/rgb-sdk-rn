@@ -26,6 +26,18 @@ export type WalletBackendErrorCode =
   | 'WALLET_STORAGE_NOT_EMPTY'
   | 'CONSIGNMENT_NOT_FOUND'
   | 'INVALID_CONSIGNMENT_PATH'
+  /** VSS: the server holds no backup for this wallet. */
+  | 'VSS_BACKUP_NOT_FOUND'
+  /** VSS: another backup was written since this one read the server state. */
+  | 'VSS_VERSION_CONFLICT'
+  /** VSS: the server refused the signing key. */
+  | 'VSS_AUTH'
+  /** VSS: the server could not be reached or did not answer in time. */
+  | 'VSS_NETWORK'
+  /** VSS: any other server error or an invalid server response. */
+  | 'VSS_ERROR'
+  /** The backup is unreadable, of another wallet, or of an unknown version. */
+  | 'INVALID_BACKUP'
   | 'NATIVE_ERROR';
 
 /**

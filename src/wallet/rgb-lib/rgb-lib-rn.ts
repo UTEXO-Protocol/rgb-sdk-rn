@@ -26,6 +26,9 @@ import type {
   RestartableWalletApi,
   SharedWalletApi,
   TxidLookupApi,
+  VssBackupApi,
+  VssBackupInfoApi,
+  VssRestoreApi,
   WalletMaintenanceApi as EngineMaintenanceApi,
 } from '@utexo/rgb-sdk-core';
 import { RgbLibWalletBackend } from './backend';
@@ -52,7 +55,10 @@ export class RgbLibRn
     ReceivedMintApi,
     FileIssuanceApi,
     TxidLookupApi,
-    AddressRotationApi
+    AddressRotationApi,
+    VssBackupApi,
+    VssRestoreApi,
+    VssBackupInfoApi
 {
   /**
    * The engine contract this class implements. Embedded here, never read
@@ -261,6 +267,26 @@ export class RgbLibRn
   /** @deprecated Use `exportBackupToFile({ filePath, password })`. */
   createBackup(...args: Parameters<WalletBackup['createBackup']>) {
     return this.ports.backup.createBackup(...args);
+  }
+  /**
+   * Uploads the wallet state to the VSS server now and returns the new
+   * server version. Rejects with `VSS_VERSION_CONFLICT` when the server has
+   * a version this wallet did not upload or restore; retrying does not help.
+   */
+  backupToVss() {
+    return this.ports.vss.backupToVss();
+  }
+  /**
+   * Replaces the local wallet state with the VSS backup. Only after `init()`
+   * and before the wallet connects; on a wallet with local data only with
+   * `{ overwrite: true }`. The wallet is reopened with the restored state.
+   */
+  restoreFromVss(options?: { overwrite?: boolean }) {
+    return this.ports.vss.restoreFromVss(options);
+  }
+  /** Whether the server holds a backup, its version, and whether one is due. */
+  getVssBackupInfo() {
+    return this.ports.vss.getVssBackupInfo();
   }
   getBfaCapabilities() {
     return this.ports.bfa.getBfaCapabilities();

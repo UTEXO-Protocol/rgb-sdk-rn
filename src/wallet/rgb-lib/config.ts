@@ -1,6 +1,8 @@
 import type { BitcoinNetwork, VssBackupConfig } from '@utexo/rgb-sdk-core';
-import { DEFAULT_VSS_SERVER_URL } from '@utexo/rgb-sdk-core';
-import { getNetworkDefaults } from '../network-endpoints';
+import {
+  DEFAULT_VSS_SERVER_URL,
+  getNetworkDefaults,
+} from '../network-endpoints';
 import { WalletBackendError } from '../wallet-errors';
 
 /** Release of the Swift and Kotlin bindings, as written in their `version.json`. */
@@ -26,9 +28,10 @@ export interface RgbLibRnOptions {
    */
   allowRecklessSchemas?: boolean;
   /**
-   * VSS server of `backupToVss()` / `restoreFromVss()`. Default
-   * `DEFAULT_VSS_SERVER_URL`, except on regtest and signet_custom, where VSS
-   * is off unless this or `vss` is set; `null` turns VSS off. The store is
+   * VSS server of `backupToVss()` / `restoreFromVss()`. Default: UTEXO's dev
+   * server (mainnet included, until there is a production one), except on
+   * regtest and signet_custom, where VSS is off unless this or `vss` is set;
+   * `null` turns VSS off. The store is
    * `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, and the
    * signing key and backup password come from the mnemonic. Construction
    * and `init()` make no VSS call.
@@ -251,8 +254,8 @@ export function resolveVss(params: RgbLibRnOptions): VssSetting {
   }
   if (vssUrl === null) return { kind: 'off', reason: 'vssUrl: null' };
   if (vssUrl === undefined)
-    // A regtest or custom signet wallet would upload to the production
-    // server: off unless the app names a server.
+    // Regtest and custom signet wallets have no default server: off unless
+    // the app names one.
     return params.network === 'regtest' || params.network === 'signet_custom'
       ? { kind: 'off', reason: `${params.network} without vssUrl` }
       : { kind: 'derived', serverUrl: DEFAULT_VSS_SERVER_URL };

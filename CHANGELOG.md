@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+__changed__
+
+- The default `signet` endpoints (public signet) are now the indexer `ssl://stage.electrs-signet.mint.utexo.com:60602` (it was `ssl://electrum.iriswallet.com:50033`) and the proxy `rpcs://sandbox.rgb-proxy.utexo.com/json-rpc`. The old proxy, `rpcs://staging.rgb-proxy.utexo.com/json-rpc`, no longer works: receives that used it failed with `RGB_LIB_NoValidTransportEndpoint`. Existing signet wallets that use the defaults switch to the new endpoints, for new invoices too. An invoice created earlier keeps its own proxy. Explicit endpoints and the other networks do not change. No native rebuild is needed.
+- The default VSS server is now UTEXO's dev server, `https://dev.vss-server.mint.utexo.com/vss`, on every network with a default, mainnet included, until there is a production one. The old default, core's `DEFAULT_VSS_SERVER_URL` (`https://vss-server.utexo.com/vss`), does not resolve. Do not keep your only backup on the dev server. Backups are not moved between servers: after the update, call `backupToVss()` again. To use an older backup on another server, set `vssUrl` to that server. VSS stays off by default on `regtest` and `signet_custom`.
+
 ## 1.0.0-beta.44 (unreleased)
 
 Needs `@utexo/rgb-sdk-core` 1.0.0-beta.12.

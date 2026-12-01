@@ -20,6 +20,7 @@ const records = {
     batchTransferIdx: 'number',
     entropy: 'decimal',
   },
+  PendingVanillaTx: { txid: 'string', type: 'enum' },
   BlockTime: { height: 'number', timestamp: 'decimal' },
   Transaction: {
     transactionType: 'enum',

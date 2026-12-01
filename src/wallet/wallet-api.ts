@@ -5,6 +5,7 @@ import type {
   BtcBalance,
   EstimateFeeResult,
   IBeginEndFlows,
+  IPendingVanillaTxs,
   IBitcoinWallet,
   IRgbAssets,
   IOnchainTransfers,
@@ -13,6 +14,7 @@ import type {
   Network,
   TransferKind,
   Unspent,
+  VssBackupInfo,
   WalletBackupResponse,
   WalletCapabilities,
 } from '@utexo/rgb-sdk-core';
@@ -109,6 +111,19 @@ export interface WalletBackup {
     password: string;
   }): Promise<WalletBackupResponse>;
 }
+/** Backup to a VSS server (core's VssBackupApi, VssRestoreApi, VssBackupInfoApi). */
+export interface WalletVss {
+  /** Uploads the wallet state now; returns the new server version. */
+  backupToVss(): Promise<number>;
+  /**
+   * Replaces the local wallet state with the server copy. Only after
+   * `init()` and before the wallet connects; on a wallet with local data
+   * only with `overwrite: true`.
+   */
+  restoreFromVss(options?: { overwrite?: boolean }): Promise<void>;
+  /** What the server holds for this wallet. */
+  getVssBackupInfo(): Promise<VssBackupInfo>;
+}
 export interface WalletBfa {
   getBfaCapabilities(): Promise<BfaCapabilities>;
   burn(params: BurnParams): Promise<BurnResult>;
@@ -131,10 +146,13 @@ export interface BurnBeginResult extends EstimateFeeResult {
  * Prepare, approve and submit as separate steps. Store the signed PSBT before
  * calling an end step: after an interruption, call it again with the same
  * PSBT and it resolves with the result if the operation was already
- * submitted. To abandon a begun operation, call
- * `failTransfers({ batchTransferIdx })`.
+ * submitted. To abandon a begun RGB operation, call
+ * `failTransfers({ batchTransferIdx })`. To abandon `sendBtcBegin` or
+ * `createUtxosBegin`, call `abortPendingVanillaTx(txid)` (see core's
+ * `IPendingVanillaTxs` for when it is safe).
  */
-export interface RgbLibRnBeginEndFlows extends IBeginEndFlows {
+export interface RgbLibRnBeginEndFlows
+  extends IBeginEndFlows, IPendingVanillaTxs {
   /** Prepares a burn and reserves its inputs; nothing is signed or sent. */
   burnBegin(params: BurnParams): Promise<BurnBeginResult>;
   /** Broadcasts a burn signed after `burnBegin`. */
@@ -225,6 +243,7 @@ export interface OnchainWalletBackend<T> {
   rgb: WalletRgb;
   history: WalletHistory;
   backup: WalletBackup;
+  vss: WalletVss;
   bfa: WalletBfa;
   network: WalletNetwork;
   maintenance: WalletMaintenance;

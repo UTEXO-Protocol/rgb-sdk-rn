@@ -162,6 +162,7 @@ export {
 export type {
   // Crypto types
   Network,
+  DefaultEndpointNetwork,
   PsbtType,
   NetworkVersions,
   Descriptors,
@@ -175,6 +176,8 @@ export type {
   WalletCapabilities,
   IPsbtSigning,
   IBeginEndFlows,
+  IPendingVanillaTxs,
+  PendingVanillaTx,
   CreateLnInvoiceRequest,
   ILightningNode,
   ILightningPayments,

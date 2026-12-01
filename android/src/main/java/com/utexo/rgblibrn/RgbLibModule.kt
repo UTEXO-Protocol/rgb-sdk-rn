@@ -96,6 +96,10 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun sendBtcEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("sendBtcEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
 
+  override fun listPendingVanillaTxs(handle: String, promise: Promise) = invoke("listPendingVanillaTxs", mapOf("handle" to handle), promise)
+
+  override fun abortPendingVanillaTx(handle: String, txid: String, promise: Promise) = invoke("abortPendingVanillaTx", mapOf("handle" to handle, "txid" to txid), promise)
+
   override fun sendBegin(handle: String, invoice: String, assetId: String?, amount: String?, witnessAmountSat: String?, witnessBlinding: String?, donation: Boolean, feeRate: String, minConfirmations: Double, senderTransportEndpoint: String, promise: Promise) = invoke("sendBegin", mapOf("handle" to handle, "invoice" to invoice, "assetId" to assetId, "amount" to amount, "witnessAmountSat" to witnessAmountSat, "witnessBlinding" to witnessBlinding, "donation" to donation, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "senderTransportEndpoint" to senderTransportEndpoint), promise)
 
   override fun sendEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("sendEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
@@ -135,5 +139,11 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
   override fun exportBackup(handle: String, password: String, promise: Promise) = invoke("exportBackup", mapOf("handle" to handle, "password" to password), promise)
 
   override fun restoreBackup(backupPath: String, password: String, dataDir: String, promise: Promise) = invoke("restoreBackup", mapOf("backupPath" to backupPath, "password" to password, "dataDir" to dataDir), promise)
+
+  override fun backupInfo(handle: String, promise: Promise) = invoke("backupInfo", mapOf("handle" to handle), promise)
+
+  override fun setVssState(handle: String, state: String, promise: Promise) = invoke("setVssState", mapOf("handle" to handle, "state" to state), promise)
+
+  override fun restoreBackupBytes(backupBase64: String, password: String, dataDir: String, replaceFingerprint: String?, vssState: String?, promise: Promise) = invoke("restoreBackupBytes", mapOf("backupBase64" to backupBase64, "password" to password, "dataDir" to dataDir, "replaceFingerprint" to replaceFingerprint, "vssState" to vssState), promise)
   companion object { const val NAME = "RgbLib" }
 }

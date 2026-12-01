@@ -151,6 +151,14 @@ RCT_EXPORT_MODULE(RgbLib)
   [self invoke:@"sendBtcEnd" params:@{@"handle": handle ?: [NSNull null], @"signedPsbt": signedPsbt ?: [NSNull null]} resolve:resolve reject:reject];
 }
 
+- (void)listPendingVanillaTxs:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"listPendingVanillaTxs" params:@{@"handle": handle ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)abortPendingVanillaTx:(NSString *)handle txid:(NSString *)txid resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"abortPendingVanillaTx" params:@{@"handle": handle ?: [NSNull null], @"txid": txid ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
 - (void)sendBegin:(NSString *)handle invoice:(NSString *)invoice assetId:(NSString *)assetId amount:(NSString *)amount witnessAmountSat:(NSString *)witnessAmountSat witnessBlinding:(NSString *)witnessBlinding donation:(BOOL)donation feeRate:(NSString *)feeRate minConfirmations:(double)minConfirmations senderTransportEndpoint:(NSString *)senderTransportEndpoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self invoke:@"sendBegin" params:@{@"handle": handle ?: [NSNull null], @"invoice": invoice ?: [NSNull null], @"assetId": assetId ?: [NSNull null], @"amount": amount ?: [NSNull null], @"witnessAmountSat": witnessAmountSat ?: [NSNull null], @"witnessBlinding": witnessBlinding ?: [NSNull null], @"donation": @(donation), @"feeRate": feeRate ?: [NSNull null], @"minConfirmations": @(minConfirmations), @"senderTransportEndpoint": senderTransportEndpoint ?: [NSNull null]} resolve:resolve reject:reject];
 }
@@ -229,6 +237,18 @@ RCT_EXPORT_MODULE(RgbLib)
 
 - (void)restoreBackup:(NSString *)backupPath password:(NSString *)password dataDir:(NSString *)dataDir resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self invoke:@"restoreBackup" params:@{@"backupPath": backupPath ?: [NSNull null], @"password": password ?: [NSNull null], @"dataDir": dataDir ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)backupInfo:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"backupInfo" params:@{@"handle": handle ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)setVssState:(NSString *)handle state:(NSString *)state resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"setVssState" params:@{@"handle": handle ?: [NSNull null], @"state": state ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)restoreBackupBytes:(NSString *)backupBase64 password:(NSString *)password dataDir:(NSString *)dataDir replaceFingerprint:(NSString *)replaceFingerprint vssState:(NSString *)vssState resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"restoreBackupBytes" params:@{@"backupBase64": backupBase64 ?: [NSNull null], @"password": password ?: [NSNull null], @"dataDir": dataDir ?: [NSNull null], @"replaceFingerprint": replaceFingerprint ?: [NSNull null], @"vssState": vssState ?: [NSNull null]} resolve:resolve reject:reject];
 }
 @end
 #endif

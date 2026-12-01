@@ -8,6 +8,7 @@ import type {
   TransferStatus,
   TransactionType,
   BitcoinNetwork,
+  PendingVanillaTx,
   ReceivedMint,
 } from '@utexo/rgb-sdk-core';
 import type {
@@ -19,6 +20,7 @@ import type {
   NativeInvoice,
   NativeBurnBegin,
   NativeOperation,
+  NativePendingVanillaTx,
   NativeReceive,
   NativeTransaction,
   NativeTransfer,
@@ -110,39 +112,53 @@ export function transferStatus(value: string): TransferStatus {
     'transfer status'
   );
 }
+/**
+ * The amount of one transfer. For an outgoing one it is only what was
+ * requested: its assignments are change, or all the amounts of an inflation,
+ * and rows of one batch share them. For an incoming one or an issuance it is
+ * what the wallet got, or the invoice amount while nothing has arrived.
+ */
+function transferAmount(
+  kind: WalletTransfer['kind'],
+  requested: WalletAssignment | undefined,
+  assignments: WalletAssignment[]
+): bigint | undefined {
+  const incoming =
+    kind === 'Issuance' || kind === 'ReceiveBlind' || kind === 'ReceiveWitness';
+  const got = incoming ? assignments.filter((a) => a.type === 'Fungible') : [];
+  if (got.length)
+    return got.reduce((sum, a) => sum + BigInt(a.amountBaseUnits!), 0n);
+  return requested?.type === 'Fungible'
+    ? BigInt(requested.amountBaseUnits!)
+    : undefined;
+}
 export function transfer(value: NativeTransfer): WalletTransfer {
   const assignments = value.assignments.map(assignment);
   const requestedAssignment = value.requestedAssignment
     ? assignment(value.requestedAssignment)
     : undefined;
-  const amounts = assignments
-    .filter((a) => a.type === 'Fungible')
-    .map((a) => BigInt(a.amountBaseUnits!));
-  const total = amounts.length
-    ? amounts.reduce((sum, amount) => sum + amount, 0n)
-    : requestedAssignment?.type === 'Fungible'
-      ? BigInt(requestedAssignment.amountBaseUnits!)
-      : undefined;
+  const kind = known(
+    value.kind,
+    [
+      'Issuance',
+      'ReceiveBlind',
+      'ReceiveWitness',
+      'Send',
+      'Inflation',
+      'Burn',
+      'Mint',
+      'Link',
+    ] as const,
+    'transfer kind'
+  );
+  const total = transferAmount(kind, requestedAssignment, assignments);
   return {
     idx: value.idx,
     batchTransferIdx: value.batchTransferIdx,
     createdAt: safeNumber(value.createdAt, 'createdAt'),
     updatedAt: safeNumber(value.updatedAt, 'updatedAt'),
     status: transferStatus(value.status),
-    kind: known(
-      value.kind,
-      [
-        'Issuance',
-        'ReceiveBlind',
-        'ReceiveWitness',
-        'Send',
-        'Inflation',
-        'Burn',
-        'Mint',
-        'Link',
-      ] as const,
-      'transfer kind'
-    ),
+    kind,
     requestedAssignment,
     assignments,
     ...(total !== undefined && {
@@ -400,6 +416,18 @@ export function burnBegin(value: NativeBurnBegin) {
   }
   return { psbt: value.psbt, batchTransferIdx };
 }
+export function pendingVanillaTx(
+  value: NativePendingVanillaTx
+): PendingVanillaTx {
+  return {
+    txid: value.txid,
+    type: known(
+      value.type,
+      ['CreateUtxos', 'Drain', 'SendBtc'],
+      'pending transaction type'
+    ),
+  };
+}
 export function receive(value: NativeReceive) {
   return {
     ...value,
@@ -427,9 +455,11 @@ export function invoice(
           ] as const,
           'invoice schema'
         );
+  // The bridge names rgb-lib's SignetCustom "utexo". The SDK's utexo runs on
+  // rgb-lib's Signet, so its invoices come as "signet".
   const network = known<BitcoinNetwork>(
-    value.network,
-    ['mainnet', 'testnet', 'testnet4', 'regtest', 'signet', 'utexo'],
+    value.network === 'utexo' ? 'signet_custom' : value.network,
+    ['mainnet', 'testnet', 'testnet4', 'regtest', 'signet', 'signet_custom'],
     'invoice network'
   );
   return {

@@ -78,6 +78,13 @@ func rgbDto(_ v: RGBLib.OperationResult) -> [String: Any] {
   ]
   return result
 }
+func rgbDto(_ v: RGBLib.PendingVanillaTx) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid,
+    "type": rgbEnum(v.type),
+  ]
+  return result
+}
 func rgbDto(_ v: RGBLib.BlockTime) -> [String: Any] {
   var result: [String: Any] = [
     "height": NSNumber(value: v.height),

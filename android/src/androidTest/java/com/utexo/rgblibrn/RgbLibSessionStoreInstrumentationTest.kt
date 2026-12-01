@@ -3,6 +3,8 @@ package com.utexo.rgblibrn
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,7 +32,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAarProvenance() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(7, info["bridgeVersion"])
+    assertEquals(10, info["bridgeVersion"])
     assertTrue("version from the AAR asset", (info["version"] as String).isNotEmpty())
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
@@ -54,6 +56,8 @@ class RgbLibSessionStoreInstrumentationTest {
       assertEquals("WALLET_STORAGE_IN_USE", bridgeCode { store.execute("openWallet", params) })
       assertTrue((call("listAssets", mapOf("filterAssetSchemas" to emptyList<String>())) as List<*>).isEmpty())
       assertEquals("RGB_LIB_AssetNotFound", rgbLibCode { call("getAssetBalance", mapOf("assetId" to "rgb:smoke-asset")) })
+      assertTrue((call("listPendingVanillaTxs") as List<*>).isEmpty())
+      assertEquals("RGB_LIB_CannotAbortPendingVanillaTx", rgbLibCode { call("abortPendingVanillaTx", mapOf("txid" to "ab".repeat(32))) })
       val balance = call("getBtcBalance", mapOf("skipSync" to true)) as Map<String, Any?>
       assertEquals("0", (balance["vanilla"] as Map<*, *>)["settled"])
 
@@ -100,6 +104,20 @@ class RgbLibSessionStoreInstrumentationTest {
       // JS maps the public "utexo" deployment to native "signet" before openWallet.
       assertTrue("Standard signet invoice must use sb, not sbc", (foreign["invoice"] as String).contains("/sb:"))
       assertEquals("signet", (call("decodeInvoice", mapOf("invoice" to foreign["invoice"])) as Map<*, *>)["network"])
+      // signet_custom is rgb-lib's SignetCustom: sbc invoices, which the bridge names "utexo".
+      val customParams = params + mapOf("dataDir" to root.resolve("signet-custom").path, "network" to "signet_custom")
+      val custom = store.execute("openWallet", customParams) as String
+      try {
+        assertEquals("signet_custom", (store.execute("getWalletIdentity", mapOf("handle" to custom)) as Map<*, *>)["network"])
+        assertTrue((store.execute("getAddress", mapOf("handle" to custom, "rotate" to false)) as String).startsWith("tb1"))
+        val customReceive = store.execute("receive", mapOf(
+          "handle" to custom, "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
+          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+        )) as Map<String, Any?>
+        assertTrue("Custom signet invoice must use sbc", (customReceive["invoice"] as String).contains("/sbc:"))
+        assertEquals("utexo", (call("decodeInvoice", mapOf("invoice" to customReceive["invoice"])) as Map<*, *>)["network"])
+      } finally { store.execute("closeWallet", mapOf("handle" to custom)) }
+      assertEquals("WALLET_PROFILE_MISMATCH", bridgeCode { store.execute("openWallet", customParams + ("network" to "signet")) })
       // Old custom-signet profiles must not be silently reopened on standard signet.
       val legacyParams = params + mapOf("dataDir" to root.resolve("legacy-utexo").path, "network" to "utexo")
       store.execute("closeWallet", mapOf("handle" to store.execute("openWallet", legacyParams)))
@@ -136,9 +154,100 @@ class RgbLibSessionStoreInstrumentationTest {
       call("closeWallet"); active = null
       val byteRestore = mapOf("dataDir" to root.resolve("byte-restored").path, "backupPath" to byteBackup.path, "password" to "smoke-test-password")
       store.execute("restoreBackup", byteRestore)
-      active = store.execute("openWallet", params + ("dataDir" to byteRestore["dataDir"])) as String
+      val replaced = params + ("dataDir" to byteRestore["dataDir"])
+      active = store.execute("openWallet", replaced) as String
       assertEquals(identity, call("getWalletIdentity"))
       assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+
+      // The VSS state lives with the wallet, and no restore brings back the one in a backup.
+      fun vssState() = (call("backupInfo") as Map<*, *>)["vssState"]
+      assertEquals(null, vssState())
+      call("setVssState", mapOf("state" to "known-old"))
+      assertEquals("known-old", vssState())
+      val withState = call("exportBackup", mapOf("password" to "smoke-test-password")) as String
+      val rotated = call("getAddress", mapOf("rotate" to true))
+      call("closeWallet"); active = null
+      val fingerprint = (identity as Map<*, *>)["masterFingerprint"] as String
+      val replace = mapOf(
+        "backupBase64" to withState, "password" to "smoke-test-password", "dataDir" to byteRestore["dataDir"],
+        "replaceFingerprint" to fingerprint, "vssState" to "known-new"
+      )
+      assertEquals("RGB_LIB_WrongPassword", rgbLibCode { store.execute("restoreBackupBytes", replace + ("password" to "wrong")) })
+      // A restored wallet that does not open: the previous one and its state come back.
+      store.execute("restoreBackupBytes", replace)
+      val walletDir = File(byteRestore["dataDir"] as String, fingerprint)
+      fun corruptWallet() = walletDir.walkTopDown()
+        .filter { it.isFile && it.name != "rgb-sdk-profile.json" }.forEach { it.writeText("not a database") }
+      corruptWallet()
+      assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
+      active = store.execute("openWallet", replaced) as String
+      assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+      assertEquals("known-old", vssState())
+      call("closeWallet"); active = null
+
+      val storage = walletDir.parentFile!!
+      val previous = File(storage, ".restore-previous")
+      // Opens the wallet, checks that it is the previous one, and closes it.
+      fun checkPrevious() {
+        active = store.execute("openWallet", replaced) as String
+        assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+        assertEquals("known-old", vssState())
+        assertFalse(previous.exists())
+        call("closeWallet"); active = null
+      }
+
+      // The profile cannot be written: the restore itself puts the previous wallet back.
+      val blockedWrite = File(storage, "rgb-sdk-profile.json.tmp")
+      assertTrue(blockedWrite.mkdir())
+      assertThrows(java.io.IOException::class.java) { store.execute("restoreBackupBytes", replace) }
+      assertFalse(previous.exists())
+      assertEquals("known-old", File(walletDir, "rgb-sdk-vss.json").readText())
+      assertTrue(blockedWrite.delete())
+      checkPrevious()
+
+      // Killed after the profile was written, before the restored wallet was installed.
+      store.execute("restoreBackupBytes", replace)
+      assertTrue(walletDir.deleteRecursively())
+      checkPrevious()
+
+      // A directory that cannot be deleted stands in for a kill while deleting:
+      // the wallet must already be out of place, not half deleted in it.
+      val discarded = File(storage, ".restore-discarded")
+      fun blockDeleting() {
+        val blocked = File(walletDir, "blocked")
+        assertTrue(blocked.mkdir() && File(blocked, "file").createNewFile() && blocked.setWritable(false))
+      }
+      fun unblockDeleting() {
+        assertTrue(discarded.exists())
+        discarded.walkTopDown().filter { it.name == "blocked" }.forEach { it.setWritable(true) }
+      }
+      store.execute("restoreBackupBytes", replace)
+      corruptWallet()
+      blockDeleting()
+      assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
+      checkPrevious()
+      unblockDeleting()
+      checkPrevious()
+      assertFalse(discarded.exists())
+
+      // The same for the previous wallet, once the restored one opens.
+      blockDeleting()
+      store.execute("restoreBackupBytes", replace)
+      active = store.execute("openWallet", replaced) as String
+      assertFalse(previous.exists())
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals("known-new", vssState())
+      call("closeWallet"); active = null
+      unblockDeleting()
+      active = store.execute("openWallet", replaced) as String
+      assertFalse(discarded.exists())
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      call("closeWallet"); active = null
+      val local = root.resolve("state-restored").path
+      store.execute("restoreBackupBytes", replace + mapOf("dataDir" to local, "replaceFingerprint" to null, "vssState" to null))
+      active = store.execute("openWallet", params + ("dataDir" to local)) as String
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(null, vssState())
     } finally {
       if (active != null) call("closeWallet")
       root.deleteRecursively()

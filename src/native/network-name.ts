@@ -1,10 +1,10 @@
 /**
  * Network names accepted at the **native rgb-lib boundary**.
  *
- * Deliberately distinct from core's `BitcoinNetwork` (the SDK-level set): this
- * adds `signet_custom`, which exists only inside the native module and is not a
- * network the SDK serves. Naming it `NetworkName` rather than `BitcoinNetwork`
- * keeps one identifier from meaning two things in this package.
+ * The same names as core's `BitcoinNetwork` (the SDK-level set). Naming it
+ * `NetworkName` keeps one identifier from meaning two things in this package:
+ * the native module's own `utexo` is rgb-lib's `SignetCustom`, so the SDK's
+ * `utexo` never reaches it (see `toNativeNetwork`).
  */
 export type NetworkName =
   | 'mainnet'
@@ -27,7 +27,8 @@ export const NetworkName = {
 
 /**
  * Maps SDK network names to the names understood by the native rgb-lib module.
- * `utexo` is a UTEXO Protocol-specific network that rgb-lib treats as signet.
+ * `utexo` is a UTEXO Protocol-specific network that rgb-lib treats as signet;
+ * `signet_custom` is rgb-lib's `SignetCustom`.
  *
  * Stays RN-local: this is a uniffi-boundary concern, like the binding
  * interfaces themselves.

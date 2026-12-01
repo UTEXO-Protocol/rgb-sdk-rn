@@ -1,11 +1,12 @@
-import type { BitcoinNetwork } from '@utexo/rgb-sdk-core';
+import type { BitcoinNetwork, VssBackupConfig } from '@utexo/rgb-sdk-core';
+import { DEFAULT_VSS_SERVER_URL } from '@utexo/rgb-sdk-core';
 import { getNetworkDefaults } from '../network-endpoints';
 import { WalletBackendError } from '../wallet-errors';
 
 /** Release of the Swift and Kotlin bindings, as written in their `version.json`. */
 export const RGB_LIB_VERSION = '0.3.0-beta.7-upstream-dev-bfa.8-bfa';
 export const RGB_LIB_REVISION = 'cafe66e49d58038a69dd05f8065e3fe96a9d1601';
-export const RGB_LIB_BRIDGE_VERSION = 8;
+export const RGB_LIB_BRIDGE_VERSION = 10;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {
@@ -24,6 +25,17 @@ export interface RgbLibRnOptions {
    * have every schema.
    */
   allowRecklessSchemas?: boolean;
+  /**
+   * VSS server of `backupToVss()` / `restoreFromVss()`. Default
+   * `DEFAULT_VSS_SERVER_URL`, except on regtest and signet_custom, where VSS
+   * is off unless this or `vss` is set; `null` turns VSS off. The store is
+   * `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, and the
+   * signing key and backup password come from the mnemonic. Construction
+   * and `init()` make no VSS call.
+   */
+  vssUrl?: string | null;
+  /** An explicit VSS identity instead of the derived one; not with `vssUrl`. */
+  vss?: VssBackupConfig;
 }
 
 /** Every schema this rgb-lib has, by the bridge's names. */
@@ -147,6 +159,7 @@ const NETWORKS: readonly string[] = [
   'testnet4',
   'regtest',
   'signet',
+  'signet_custom',
   'utexo',
 ];
 
@@ -199,6 +212,54 @@ export function validateWalletParams(params: RgbLibRnParams) {
   ) {
     invalidConfig('allowRecklessSchemas must be a boolean');
   }
+}
+
+/** How the wallet gets its VSS identity; resolved once, in the constructor. */
+export type VssSetting =
+  /** `reason` goes into the error of a VSS call on a wallet with VSS off. */
+  | {
+      kind: 'off';
+      reason:
+        | 'vssUrl: null'
+        | 'regtest without vssUrl'
+        | 'signet_custom without vssUrl';
+    }
+  | { kind: 'derived'; serverUrl: string }
+  | { kind: 'explicit'; config: Readonly<VssBackupConfig> };
+
+/**
+ * Checks the VSS options, as `RgbLibWeb`. Messages never contain the signing
+ * key: it is a secret and is named only by its field.
+ */
+export function resolveVss(params: RgbLibRnOptions): VssSetting {
+  const { vssUrl, vss } = params;
+  if (vss !== undefined && vssUrl !== undefined)
+    invalidConfig('Pass either vss or vssUrl, not both');
+  if (vss !== undefined) {
+    if (!vss || typeof vss !== 'object')
+      invalidConfig('vss must be { serverUrl, storeId, signingKey }');
+    const { serverUrl, storeId, signingKey } = vss;
+    url(serverUrl, ['https://', 'http://'], 'vss.serverUrl');
+    if (typeof storeId !== 'string' || storeId.length === 0)
+      invalidConfig('vss.storeId must be a non-empty string');
+    if (typeof signingKey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(signingKey))
+      invalidConfig('vss.signingKey must be 64 hex characters (32 bytes)');
+    return {
+      kind: 'explicit',
+      config: Object.freeze({ serverUrl, storeId, signingKey }),
+    };
+  }
+  if (vssUrl === null) return { kind: 'off', reason: 'vssUrl: null' };
+  if (vssUrl === undefined)
+    // A regtest or custom signet wallet would upload to the production
+    // server: off unless the app names a server.
+    return params.network === 'regtest' || params.network === 'signet_custom'
+      ? { kind: 'off', reason: `${params.network} without vssUrl` }
+      : { kind: 'derived', serverUrl: DEFAULT_VSS_SERVER_URL };
+  return {
+    kind: 'derived',
+    serverUrl: url(vssUrl, ['https://', 'http://'], 'vssUrl'),
+  };
 }
 
 function url(value: string, protocols: readonly string[], field: string) {

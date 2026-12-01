@@ -38,7 +38,7 @@ RgbLibRn (src/wallet/rgb-lib/rgb-lib-rn.ts)
 
 ### `RgbLibRn`
 
-`new RgbLibRn(params, keys)`. `params.online` (optional) holds the indexer and proxy endpoints; it is validated and stored at construction, with no network call. Lifecycle: `init()`, then the first online operation connects lazily (`connectLazily()`, using `online`, then the network defaults; regtest has no defaults). `goOnline(params?)` connects explicitly (rgb-lib's own name); explicit fields override `online` field by field. `unlock(params?)` is the `SharedWalletApi` name for the same call; rgb-lib has no unlock step, so docs, errors and the demo use `goOnline`. Reads with `skipSync: true` never connect. `refresh(options?)` returns the refresh result; `refreshWallet()` is refresh without it. `restoreFromBackup` is a separate pre-init operation in `wallet/rgb-lib/restore.ts`.
+`new RgbLibRn(params, keys)`. `params.online` (optional) holds the indexer and proxy endpoints; it is validated and stored at construction, with no network call. Lifecycle: `init()`, then the first online operation connects lazily (`connectLazily()`, using `online`, then the network defaults; regtest and signet_custom have no defaults). `goOnline(params?)` connects explicitly (rgb-lib's own name); explicit fields override `online` field by field. `unlock(params?)` is the `SharedWalletApi` name for the same call; rgb-lib has no unlock step, so docs, errors and the demo use `goOnline`. Reads with `skipSync: true` never connect. `refresh(options?)` returns the refresh result; `refreshWallet()` is refresh without it. `restoreFromBackup` is a separate pre-init operation in `wallet/rgb-lib/restore.ts`.
 
 `keys` (`wallet/rgb-lib/key-provider.ts`) is a mnemonic string, a reader function, `{ mnemonic }` / `{ getMnemonic }`, optionally with public keys, or public keys alone (watch-only). `resolveRgbLibKeys` validates the shape in the constructor (`INVALID_CONFIG`); `readRgbLibMnemonic` wraps only the reader call (`KEYS_UNAVAILABLE` with `cause`). Native `open` derives xpubs from the mnemonic, checks given public keys against them, or opens watch-only with `mnemonic: nil`; rgb-lib's `WatchOnly` maps to `UNSUPPORTED_CAPABILITY`, and `getBfaCapabilities()` reports `burn: false` for a watch-only wallet.
 
@@ -48,7 +48,7 @@ DTO-to-domain mapping lives in `wallet/rgb-lib/mappers.ts`; u64 input validation
 
 ### Codegen
 
-The TurboModule spec is `src/native/NativeRgbLib.ts` (module `'RgbLib'`, Android package `com.utexo.rgblibrn`). Edit it, run `npm run codegen:rgb-lib`, and implement native behavior in the platform dispatcher and session helpers. Keep generated files in their current native locations: the podspec uses a nonrecursive `ios/*` source glob, and `RgbLibPackage` registers `RgbLibModule` directly. `src/native/network-name.ts` holds the network names accepted at the native boundary (it adds `signet_custom`).
+The TurboModule spec is `src/native/NativeRgbLib.ts` (module `'RgbLib'`, Android package `com.utexo.rgblibrn`). Edit it, run `npm run codegen:rgb-lib`, and implement native behavior in the platform dispatcher and session helpers. Keep generated files in their current native locations: the podspec uses a nonrecursive `ios/*` source glob, and `RgbLibPackage` registers `RgbLibModule` directly. `src/native/network-name.ts` maps the SDK networks to native names: `utexo` goes as `signet`, `signet_custom` as itself. The native module's own `utexo` is also `SignetCustom`, and its DTOs name `SignetCustom` `utexo`; `mappers.ts` turns that into `signet_custom`.
 
 ### Native artifacts
 

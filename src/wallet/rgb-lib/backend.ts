@@ -1,5 +1,5 @@
 import { isEngineError } from '@utexo/rgb-sdk-core';
-import { decodeNativeBase64 } from './base64';
+import { decodeNativeBase64, encodeBase64 } from './base64';
 import type {
   CreateUtxosBeginRequestModel,
   EstimateFeeResult,
@@ -9,7 +9,9 @@ import type {
   OnchainSendRequestModel,
   RefreshTransfersResult,
   SendBtcBeginRequestModel,
+  VssBackupInfo,
 } from '@utexo/rgb-sdk-core';
+import { deriveVssSigningKeyFromMnemonic } from '@utexo/rgb-sdk-core';
 import type { BurnParams, ReceiveParams } from '../types';
 import { getRgbLibBinding, assertRuntime } from './native';
 import type {
@@ -25,7 +27,21 @@ import type {
   RgbLibRnBeginEndFlows,
   WalletIdentity,
 } from '../wallet-api';
-import { CleanupFailure, WalletBackendError } from '../wallet-errors';
+import { asCause, CleanupFailure, WalletBackendError } from '../wallet-errors';
+import { VssBackupClient } from '../vss/client';
+import { vssError } from '../vss/errors';
+import {
+  parseVssState,
+  restoredVssState,
+  serializeVssState,
+  uploadBackup,
+  type VssState,
+} from '../vss/state';
+import {
+  deriveVssBackupPassword,
+  rnVssStoreId,
+  signingKeyBytes,
+} from '../vss/keys';
 import {
   ValidationError,
   validateBurnParams,
@@ -42,12 +58,14 @@ import {
   configEquals,
   integer,
   resolveRgbLibConfig,
+  resolveVss,
   splitWalletParams,
   supportedSchemas,
   validateWalletParams,
 } from './config';
 import type {
   ResolvedRgbLibConfig,
+  VssSetting,
   RgbLibRnUnlockParams,
   RgbLibRnOptions,
   RgbLibRnParams,
@@ -57,6 +75,7 @@ import * as map from './mappers';
 import {
   guardNative,
   isCannotEndTransfer,
+  nativeRejectionCode,
   toArgumentError,
   toPublicError,
 } from './errors';
@@ -72,11 +91,25 @@ async function closeHandle(native: Spec, handle: string): Promise<void> {
   }
 }
 
+/**
+ * The wallet holds something a restore would replace: assets, transfers,
+ * UTXOs or transactions. Local reads only, no sync.
+ */
+async function hasLocalData(native: Spec, handle: string): Promise<boolean> {
+  return (
+    (await native.listAssets(handle, [])).length > 0 ||
+    (await native.listTransfers(handle, null, null)).length > 0 ||
+    (await native.listUnspents(handle, true)).length > 0 ||
+    (await native.listTransactions(handle, true)).length > 0
+  );
+}
+
 /** One backend owns one native handle, one queue, and one immutable wallet profile. */
 /**
  * Reads that sync first need a connection. With `skipSync: true` they read
  * the stored state, which native rgb-lib allows without one: so they work
- * offline, also on networks without default endpoints (regtest).
+ * offline, also on networks without default endpoints (regtest and
+ * signet_custom).
  */
 const syncs = (options: { skipSync?: boolean } | null | undefined) =>
   !skipSyncOf(options?.skipSync);
@@ -234,6 +267,14 @@ async function endOnce(
 
 export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockParams> {
   private readonly queue = new SerialExecutor();
+  /**
+   * VSS operations, one at a time. Their network calls run here, outside the
+   * wallet queue, so other wallet operations are not held up by the server.
+   */
+  private readonly vssQueue = new SerialExecutor();
+  private readonly vssConfig: VssSetting;
+  /** The error of this session's last failed backupToVss(). */
+  private lastVssError: string | null = null;
   private readonly params: Readonly<RgbLibRnOptions>;
   /** The constructor's connection settings, owned and validated; read on every connect. */
   private readonly configuredOnline?: Readonly<RgbLibRnUnlockParams>;
@@ -242,6 +283,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
   private runtime?: NativeRuntimeInfo;
   private online?: ResolvedRgbLibConfig;
   private identity?: WalletIdentity;
+  /** Master fingerprint of the open wallet: its directory and VSS store. */
+  private fingerprint?: string;
   private opening?: Promise<void>;
   private connecting?: { config: ResolvedRgbLibConfig; promise: Promise<void> };
   private stopping?: Promise<void>;
@@ -269,6 +312,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
     this.keys = resolveRgbLibKeys(keys, params.network);
     const { options, connection } = splitWalletParams(params);
     this.params = Object.freeze(options);
+    this.vssConfig = resolveVss(this.params);
     if (connection) {
       const owned = Object.freeze(snapshot(connection));
       // Invalid endpoints fail here, not on the first online operation.
@@ -614,79 +658,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
     if (this.opening) return this.opening;
     if (this.handle) return Promise.resolve();
     const opening = this.queue.run(async () => {
-      // Native rejections become WalletBackendError before any caller sees them.
-      const native = guardNative(this.loadBinding());
-      const runtime = await native.getRuntimeInfo();
-      assertRuntime(runtime);
-      // Keep the public deployment name, but use the same chain mapping as RLN.
-      // Passing "utexo" directly selects custom signet (sbc) in these bindings.
-      const nativeNetwork = toNativeNetwork(this.params.network);
-      // Without a mnemonic source the wallet opens watch-only from public keys.
-      // The reader's result is not cached between sessions.
-      let mnemonic: string | null = this.keys.readMnemonic
-        ? await readRgbLibMnemonic(this.keys.readMnemonic, 'init')
-        : null;
-      const publicKeys = this.keys.publicKeys;
-      let handle: string;
-      try {
-        handle = await native.openWallet(
-          this.params.storageDirPath,
-          nativeNetwork,
-          mnemonic,
-          publicKeys?.accountXpubVanilla ?? null,
-          publicKeys?.accountXpubColored ?? null,
-          publicKeys?.masterFingerprint ?? null,
-          this.params.witnessVersion ?? 'taproot',
-          this.params.maxAllocationsPerUtxo ?? 5,
-          this.params.reuseAddresses ?? false,
-          supportedSchemas(
-            this.params.network,
-            this.params.allowRecklessSchemas ?? false
-          ),
-          this.params.allowRecklessSchemas ?? false
-        );
-      } finally {
-        mnemonic = null;
-      }
-      this.native = native;
-      this.handle = handle;
-      try {
-        const identity = await native.getWalletIdentity(handle);
-        if (!identity.id || identity.network !== nativeNetwork) {
-          throw new WalletBackendError(
-            'WALLET_CONFIG_MISMATCH',
-            'Native wallet identity does not match the profile',
-            undefined,
-            'RGB_L1'
-          );
-        }
-        this.identity = {
-          id: identity.id,
-          network: this.params.network as Network,
-          protocol: 'RGB_L1',
-        };
-        this.runtime = runtime;
-      } catch (error) {
-        // Keep ownership if cleanup fails. A subsequent dispose/shutdown can retry it.
-        try {
-          await closeHandle(native, handle);
-          this.handle = undefined;
-          this.native = undefined;
-        } catch (cleanupError) {
-          this.stopRequested = true;
-          this.sessionFailed = true;
-          // Keep both errors (§5 #7): the code says what to do next.
-          const failure = new CleanupFailure(error, cleanupError);
-          throw new WalletBackendError(
-            'WALLET_STOPPING',
-            `init failed (${failure.message}); call shutdown() or destroy() to retry the cleanup`,
-            'init',
-            'RGB_L1',
-            failure
-          );
-        }
-        throw error;
-      }
+      await this.openSession();
     });
     this.opening = opening;
     void opening.then(
@@ -698,6 +670,104 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
       }
     );
     return opening;
+  }
+
+  /**
+   * Opens the native session. Runs inside the queue: `open()` queues it,
+   * and `restoreFromVss()` calls it from its own queued task.
+   *
+   * A replacing restore keeps the previous wallet until the restored one
+   * opens. When it does not, native puts the previous wallet back and
+   * rejects with `RESTORE_ROLLED_BACK`; the previous wallet is opened then,
+   * and the result is `true`. This also covers a restore the app was killed
+   * in, on the next init().
+   */
+  private async openSession(): Promise<boolean> {
+    try {
+      await this.openSessionOnce();
+      return false;
+    } catch (error) {
+      if (nativeRejectionCode(error) !== 'RESTORE_ROLLED_BACK') throw error;
+    }
+    await this.openSessionOnce();
+    return true;
+  }
+
+  private async openSessionOnce(): Promise<void> {
+    // Native rejections become WalletBackendError before any caller sees them.
+    const native = guardNative(this.loadBinding());
+    const runtime = await native.getRuntimeInfo();
+    assertRuntime(runtime);
+    // Keep the public deployment name, but use the same chain mapping as RLN.
+    // Passing "utexo" directly selects custom signet (sbc) in these bindings.
+    const nativeNetwork = toNativeNetwork(this.params.network);
+    // Without a mnemonic source the wallet opens watch-only from public keys.
+    // The reader's result is not cached between sessions.
+    let mnemonic: string | null = this.keys.readMnemonic
+      ? await readRgbLibMnemonic(this.keys.readMnemonic, 'init')
+      : null;
+    const publicKeys = this.keys.publicKeys;
+    let handle: string;
+    try {
+      handle = await native.openWallet(
+        this.params.storageDirPath,
+        nativeNetwork,
+        mnemonic,
+        publicKeys?.accountXpubVanilla ?? null,
+        publicKeys?.accountXpubColored ?? null,
+        publicKeys?.masterFingerprint ?? null,
+        this.params.witnessVersion ?? 'taproot',
+        this.params.maxAllocationsPerUtxo ?? 5,
+        this.params.reuseAddresses ?? false,
+        supportedSchemas(
+          this.params.network,
+          this.params.allowRecklessSchemas ?? false
+        ),
+        this.params.allowRecklessSchemas ?? false
+      );
+    } finally {
+      mnemonic = null;
+    }
+    this.native = native;
+    this.handle = handle;
+    try {
+      const identity = await native.getWalletIdentity(handle);
+      if (!identity.id || identity.network !== nativeNetwork) {
+        throw new WalletBackendError(
+          'WALLET_CONFIG_MISMATCH',
+          'Native wallet identity does not match the profile',
+          undefined,
+          'RGB_L1'
+        );
+      }
+      this.fingerprint = identity.masterFingerprint;
+      this.identity = {
+        id: identity.id,
+        network: this.params.network as Network,
+        protocol: 'RGB_L1',
+      };
+      this.runtime = runtime;
+    } catch (error) {
+      // Keep ownership if cleanup fails. A subsequent dispose/shutdown can retry it.
+      try {
+        await closeHandle(native, handle);
+        this.handle = undefined;
+        this.native = undefined;
+      } catch (cleanupError) {
+        this.stopRequested = true;
+        this.sessionFailed = true;
+        // Keep both errors (§5 #7): the code says what to do next.
+        const failure = new CleanupFailure(error, cleanupError);
+        throw new WalletBackendError(
+          'WALLET_STOPPING',
+          `init failed (${failure.message}); call shutdown() or destroy() to retry the cleanup`,
+          'init',
+          'RGB_L1',
+          failure
+        );
+      }
+      throw error;
+    }
   }
 
   /** rgb-lib's goOnline; the contract's unlock() is the same call. */
@@ -833,6 +903,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         this.native = undefined;
         this.runtime = undefined;
         this.identity = undefined;
+        this.fingerprint = undefined;
         this.online = undefined;
         this.disposed = this.disposeRequested;
         this.stopRequested = false;
@@ -1360,6 +1431,339 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         ),
     });
 
+  // ── VSS ──────────────────────────────────────────────────────────────────
+
+  /** A VSS operation: admitted, tracked, one at a time, VSS errors mapped. */
+  private vssOperation<T>(operation: string, work: () => Promise<T>) {
+    try {
+      this.assertAccepting();
+    } catch (error) {
+      return Promise.reject(toPublicError(error, operation));
+    }
+    return this.publicly(
+      operation,
+      this.track(
+        this.vssQueue.run(async () => {
+          try {
+            return await work();
+          } catch (error) {
+            throw vssError(error, operation);
+          }
+        })
+      )
+    );
+  }
+
+  private vssSetting(operation: string): Exclude<VssSetting, { kind: 'off' }> {
+    if (this.vssConfig.kind === 'off')
+      throw new WalletBackendError(
+        'INVALID_CONFIG',
+        `VSS backup is off (${this.vssConfig.reason}); pass vssUrl or vss to turn it on`,
+        operation,
+        'RGB_L1'
+      );
+    return this.vssConfig;
+  }
+
+  /** Read for this call only; never kept. Watch-only wallets have none. */
+  private async vssMnemonic(operation: string): Promise<string> {
+    if (!this.keys.readMnemonic) throw this.watchOnlyError(operation);
+    return readRgbLibMnemonic(this.keys.readMnemonic, operation);
+  }
+
+  /** Inside the wallet queue: init() set it. */
+  private openFingerprint(operation: string): string {
+    if (!this.fingerprint)
+      throw new WalletBackendError(
+        'WALLET_NOT_INITIALIZED',
+        'Call init() before this operation',
+        operation,
+        'RGB_L1'
+      );
+    // It names the VSS store and the wallet directory a restore replaces.
+    if (!/^[0-9a-fA-F]{8}$/.test(this.fingerprint))
+      throw new WalletBackendError(
+        'INVALID_NATIVE_RESPONSE',
+        'Invalid native master fingerprint',
+        operation,
+        'RGB_L1'
+      );
+    return this.fingerprint;
+  }
+
+  private vssClient(
+    setting: Exclude<VssSetting, { kind: 'off' }>,
+    fingerprint: string,
+    mnemonic: string | undefined
+  ): VssBackupClient {
+    const explicit = setting.kind === 'explicit' ? setting.config : undefined;
+    const signingKey =
+      explicit?.signingKey ?? deriveVssSigningKeyFromMnemonic(mnemonic!);
+    return new VssBackupClient({
+      serverUrl:
+        explicit?.serverUrl ?? (setting as { serverUrl: string }).serverUrl,
+      storeId:
+        explicit?.storeId ??
+        rnVssStoreId(
+          fingerprint,
+          this.params.network,
+          this.params.witnessVersion ?? 'taproot'
+        ),
+      signingKey: signingKeyBytes(signingKey),
+      fingerprint,
+      network: this.params.network,
+    });
+  }
+
+  /** Inside the wallet queue. */
+  private async readBackupState(
+    native: Spec,
+    handle: string,
+    operation: string
+  ): Promise<{ required: boolean; state: VssState }> {
+    const info = await native.backupInfo(handle);
+    if (
+      info === null ||
+      typeof info !== 'object' ||
+      typeof info.required !== 'boolean' ||
+      (info.vssState !== null && typeof info.vssState !== 'string')
+    )
+      throw new WalletBackendError(
+        'INVALID_NATIVE_RESPONSE',
+        'Invalid native backupInfo',
+        operation,
+        'RGB_L1'
+      );
+    return { required: info.required, state: parseVssState(info.vssState) };
+  }
+
+  /** restoreFromVss() replaces the state of a wallet that has not connected. */
+  private assertNotConnected(operation: string): void {
+    if (this.online || this.connecting)
+      throw new WalletBackendError(
+        'WALLET_INVALID_STATE',
+        `${operation} runs only after init() and before the wallet connects`,
+        operation,
+        'RGB_L1'
+      );
+  }
+
+  private backupToVss(): Promise<number> {
+    const operation = 'backupToVss';
+    return this.vssOperation(operation, async () => {
+      const setting = this.vssSetting(operation);
+      const mnemonic = await this.vssMnemonic(operation);
+      const password = deriveVssBackupPassword(mnemonic);
+      // Native work in the wallet queue; the upload after it, outside.
+      // rgb-lib's backup() marks the wallet as backed up, so the pending
+      // upload is recorded on disk first: an upload that fails, or that the
+      // app is killed in, still reads as a backup due after a restart.
+      const started = await this.execute(
+        operation,
+        false,
+        async (native, handle) => {
+          const fingerprint = this.openFingerprint(operation);
+          const { state } = await this.readBackupState(
+            native,
+            handle,
+            operation
+          );
+          const pending = { ...state, pending: true };
+          await native.setVssState(handle, serializeVssState(pending));
+          return {
+            archive: decodeNativeBase64(
+              await native.exportBackup(handle, password),
+              'backup'
+            ),
+            fingerprint,
+            handle,
+            state: pending,
+          };
+        }
+      );
+      // Only in the session the archive came from: after a reopen, the
+      // directory may hold another state of the wallet.
+      const save = (state: VssState) =>
+        this.execute(operation, false, async (native, handle) => {
+          if (handle !== started.handle)
+            throw new WalletBackendError(
+              'WALLET_INVALID_STATE',
+              'The wallet was reopened during the backup; try again',
+              operation,
+              'RGB_L1'
+            );
+          await native.setVssState(handle, serializeVssState(state));
+        });
+      let uploaded: { version: number; state: VssState };
+      try {
+        uploaded = await uploadBackup(
+          this.vssClient(setting, started.fingerprint, mnemonic),
+          started.archive,
+          started.state,
+          save
+        );
+      } catch (error) {
+        this.lastVssError =
+          error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+      this.lastVssError = null;
+      // The upload is done. If this is not saved (the wallet closed
+      // meanwhile), a backup reads as due, and the next upload recognizes
+      // this one as its own.
+      await save(uploaded.state).catch(() => undefined);
+      return uploaded.version;
+    });
+  }
+
+  private restoreFromVss(options?: { overwrite?: boolean }): Promise<void> {
+    const operation = 'restoreFromVss';
+    let overwrite: boolean;
+    try {
+      const owned: unknown = options === undefined ? {} : snapshot(options);
+      if (owned === null || typeof owned !== 'object')
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'restoreFromVss options must be an object',
+          operation,
+          'RGB_L1'
+        );
+      const value = (owned as { overwrite?: unknown }).overwrite;
+      if (value !== undefined && typeof value !== 'boolean')
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'overwrite must be a boolean',
+          operation,
+          'RGB_L1'
+        );
+      overwrite = value === true;
+    } catch (error) {
+      return Promise.reject(toArgumentError(error, operation));
+    }
+    const refuseLocalData = () =>
+      new WalletBackendError(
+        'WALLET_INVALID_STATE',
+        'This wallet already has local data; pass { overwrite: true } to replace it with the backup',
+        operation,
+        'RGB_L1'
+      );
+    return this.vssOperation(operation, async () => {
+      const setting = this.vssSetting(operation);
+      const mnemonic = await this.vssMnemonic(operation);
+      this.assertNotConnected(operation);
+      // Checked before the download, and again before the state is replaced.
+      const { fingerprint, hasData } = await this.execute(
+        operation,
+        false,
+        async (native, handle) => ({
+          fingerprint: this.openFingerprint(operation),
+          hasData: overwrite ? false : await hasLocalData(native, handle),
+        })
+      );
+      if (hasData) throw refuseLocalData();
+      const client = this.vssClient(setting, fingerprint, mnemonic);
+      const { archive, version } = await client.download();
+      const backup = encodeBase64(archive);
+      const password = deriveVssBackupPassword(mnemonic);
+      await this.queue.run(async () => {
+        if (this.sessionFailed) throw this.failedSessionError(operation);
+        const native = this.native;
+        const handle = this.handle;
+        if (!native || !handle || this.fingerprint !== fingerprint)
+          throw new WalletBackendError(
+            'WALLET_NOT_INITIALIZED',
+            'Call init() before this operation',
+            operation,
+            'RGB_L1'
+          );
+        this.assertNotConnected(operation);
+        if (!overwrite && (await hasLocalData(native, handle)))
+          throw refuseLocalData();
+        // Native restores into the wallet directory: the session must be closed.
+        await closeHandle(native, handle);
+        this.handle = undefined;
+        this.native = undefined;
+        this.runtime = undefined;
+        this.identity = undefined;
+        this.fingerprint = undefined;
+        let restoreError: unknown;
+        try {
+          await native.restoreBackupBytes(
+            backup,
+            password,
+            this.params.storageDirPath,
+            fingerprint,
+            // Installed with the wallet: it is the server copy at `version`.
+            serializeVssState(restoredVssState(client.target, version))
+          );
+        } catch (error) {
+          // Native put the previous wallet back, or does so when it opens.
+          restoreError = error;
+        }
+        let rolledBack: boolean;
+        try {
+          rolledBack = await this.openSession();
+        } catch (openError) {
+          throw new WalletBackendError(
+            'WALLET_INVALID_STATE',
+            restoreError === undefined
+              ? 'The wallet was restored but did not reopen; call reinit()'
+              : 'The restore failed and the wallet did not reopen; call reinit()',
+            operation,
+            'RGB_L1',
+            asCause(openError)
+          );
+        }
+        if (restoreError !== undefined) throw restoreError;
+        if (rolledBack)
+          throw new WalletBackendError(
+            'INVALID_BACKUP',
+            'The restored wallet does not open; the previous wallet was kept',
+            operation,
+            'RGB_L1'
+          );
+        this.lastVssError = null;
+      });
+    });
+  }
+
+  private getVssBackupInfo(): Promise<VssBackupInfo> {
+    const operation = 'getVssBackupInfo';
+    return this.vssOperation(operation, async () => {
+      const setting = this.vssSetting(operation);
+      const mnemonic =
+        setting.kind === 'explicit'
+          ? undefined
+          : await this.vssMnemonic(operation);
+      const { info, fingerprint } = await this.execute(
+        operation,
+        false,
+        async (native, handle) => ({
+          info: await this.readBackupState(native, handle, operation),
+          fingerprint: this.openFingerprint(operation),
+        })
+      );
+      const version = await this.vssClient(
+        setting,
+        fingerprint,
+        mnemonic
+      ).version();
+      return {
+        backupExists: version !== undefined,
+        serverVersion: version ?? null,
+        backupRequired: info.required || info.state.pending,
+        lastBackupError: this.lastVssError,
+      };
+    });
+  }
+
+  readonly vss: OnchainWalletBackend<RgbLibRnUnlockParams>['vss'] =
+    this.guarded({
+      backupToVss: () => this.backupToVss(),
+      restoreFromVss: (options) => this.restoreFromVss(options),
+      getVssBackupInfo: () => this.getVssBackupInfo(),
+    });
+
   readonly maintenance: OnchainWalletBackend<RgbLibRnUnlockParams>['maintenance'] =
     this.guarded({
       drainTo: (params) =>
@@ -1463,6 +1867,21 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         { prepare: (params) => endInput('sendBtcEnd', params) },
         (native, handle, _params, v) => native.sendBtcEnd(handle, v.signedPsbt)
       ),
+    listPendingVanillaTxs: () =>
+      this.run('listPendingVanillaTxs', false, async (native, handle) =>
+        (await native.listPendingVanillaTxs(handle)).map(map.pendingVanillaTx)
+      ),
+    abortPendingVanillaTx: (txid) => {
+      if (typeof txid !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txid))
+        throw new ValidationError('txid must be 64 hex characters', 'txid');
+      return this.run(
+        'abortPendingVanillaTx',
+        false,
+        async (native, handle) => {
+          await native.abortPendingVanillaTx(handle, txid.toLowerCase());
+        }
+      );
+    },
     onchainSendBegin: (params) =>
       this.checked(
         'onchainSendBegin',

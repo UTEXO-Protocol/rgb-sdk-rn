@@ -248,6 +248,7 @@ test('native chain selection preserves public network names across open and reop
   for (const [network, nativeNetwork] of [
     ['utexo', 'signet'],
     ['signet', 'signet'],
+    ['signet_custom', 'signet_custom'],
     ['mainnet', 'mainnet'],
     ['testnet', 'testnet'],
     ['testnet4', 'testnet4'],
@@ -289,6 +290,66 @@ test('native chain selection preserves public network names across open and reop
     );
     await wallet.dispose();
   }
+});
+const nativeInvoice = (network) => ({
+  recipientId: 'recipient',
+  assetId: null,
+  assetSchema: null,
+  assignment: { type: 'Any', amount: null },
+  assignmentName: null,
+  network,
+  expirationTimestamp: null,
+  transportEndpoints: [],
+  publicKey: null,
+  encryption: 'Optional',
+  unknownQueryParams: [],
+});
+test('invoices: the bridge\'s "utexo" is signet_custom; utexo invoices stay signet', async () => {
+  for (const [walletNetwork, bridged, expected] of [
+    ['signet_custom', 'utexo', 'signet_custom'],
+    ['signet_custom', 'signet', 'signet'],
+    ['utexo', 'signet', 'signet'],
+    ['utexo', 'utexo', 'signet_custom'],
+    ['signet', 'signet', 'signet'],
+  ]) {
+    const { wallet } = networkFixture(
+      walletNetwork,
+      {},
+      { decodeInvoice: async () => nativeInvoice(bridged) }
+    );
+    await wallet.init();
+    const decoded = await wallet.decodeRGBInvoice({ invoice: 'rgb:x' });
+    assert.equal(decoded.network, expected);
+    await wallet.dispose();
+  }
+});
+test('signet_custom has no default endpoints and rejects incomplete settings', async () => {
+  assert.equal(getNetworkDefaults('signet_custom'), undefined);
+  const indexerUrl = 'https://esplora.example.com';
+  const proxyEndpoint = 'rpc://proxy.example.com/json-rpc';
+  const create = (connection) =>
+    networkFixture('signet_custom', connection).wallet;
+  assert.throws(() => create({ indexerUrl }), code('INVALID_CONFIG'));
+  assert.throws(() => create({ proxyEndpoint }), code('INVALID_CONFIG'));
+
+  const offline = networkFixture('signet_custom');
+  await offline.wallet.init();
+  await assert.rejects(offline.wallet.getBtcBalance(), code('WALLET_OFFLINE'));
+  await assert.rejects(offline.wallet.goOnline(), code('INVALID_CONFIG'));
+  await offline.wallet.goOnline({ indexerUrl, proxyEndpoint });
+  await offline.wallet.dispose();
+
+  const configured = create({ indexerUrl, proxyEndpoint });
+  await configured.init();
+  await configured.goOnline();
+  await configured.dispose();
+
+  for (const network of ['signetcustom', 'signet-custom', 'SignetCustom'])
+    assert.throws(
+      () => networkFixture(network),
+      code('INVALID_CONFIG'),
+      network
+    );
 });
 test('utexo rejects a custom-signet native identity instead of treating it as standard signet', async () => {
   const { wallet, calls } = publicWalletFixture(
@@ -1321,11 +1382,8 @@ test('history preserves new statuses, mint rights, exact amounts and real batch 
     createdAt: '100',
     updatedAt: '101',
     status: 'WaitingBroadcast',
-    requestedAssignment: null,
-    assignments: [
-      { type: 'Fungible', amount: '9007199254740993' },
-      { type: 'MintRight', amount: null },
-    ],
+    requestedAssignment: { type: 'Fungible', amount: '9007199254740993' },
+    assignments: [{ type: 'MintRight', amount: null }],
     kind: 'Mint',
     txid: 'txid',
     recipientId: null,
@@ -1339,12 +1397,129 @@ test('history preserves new statuses, mint rights, exact amounts and real batch 
   assert.equal(transfer.batchTransferIdx, 19);
   assert.equal(transfer.amount, undefined);
   assert.equal(transfer.amountBaseUnits, '9007199254740993');
-  assert.equal(transfer.assignments[1].type, 'MintRight');
+  assert.deepEqual(transfer.assignments, [{ type: 'MintRight' }]);
   assert.throws(
     () => map.transferStatus('new-unknown-status'),
     code('INVALID_NATIVE_RESPONSE')
   );
 });
+/** What rgb-lib returns per kind: [name, kind, requested, assignments, amount]. */
+const fungible = (amount) => ({ type: 'Fungible', amount });
+const inflationRight = (amount) => ({ type: 'InflationRight', amount });
+const unit = (type) => ({ type, amount: null });
+const HISTORY_AMOUNTS = [
+  // Outgoing: the requested amount. The assignments are change or the batch.
+  ['a partial send', 'Send', fungible('1000'), [fungible('9000')], '1000'],
+  ['a full send', 'Send', fungible('1000'), [], '1000'],
+  [
+    'the first recipient of a batch',
+    'Send',
+    fungible('100'),
+    [fungible('850')],
+    '100',
+  ],
+  [
+    'the second recipient of a batch',
+    'Send',
+    fungible('50'),
+    [fungible('850')],
+    '50',
+  ],
+  ['a partial burn', 'Burn', fungible('1200'), [fungible('3800')], '1200'],
+  ['a full burn', 'Burn', fungible('5000'), [], '5000'],
+  [
+    'an inflation of one amount',
+    'Inflation',
+    fungible('200'),
+    [inflationRight('300'), fungible('200')],
+    '200',
+  ],
+  ...['199', '42'].map((amount) => [
+    `the ${amount} of an inflation of two amounts`,
+    'Inflation',
+    fungible(amount),
+    [inflationRight('59'), fungible('199'), fungible('42')],
+    amount,
+  ]),
+  ['a mint', 'Mint', fungible('77'), [], '77'],
+  ['a link', 'Link', unit('LinkRight'), [], undefined],
+  ['a sent mint right', 'Send', unit('MintRight'), [], undefined],
+  [
+    'an inflation right sent along with an amount',
+    'Send',
+    inflationRight('30'),
+    [fungible('934'), inflationRight('70')],
+    undefined,
+  ],
+  [
+    'a send above the safe integers',
+    'Send',
+    fungible('9007199254740993'),
+    [fungible('7')],
+    '9007199254740993',
+  ],
+  ['a send without a request', 'Send', null, [fungible('7')], undefined],
+  // Incoming: what arrived, or the invoice amount while nothing has.
+  ...['ReceiveBlind', 'ReceiveWitness'].flatMap((kind) => [
+    [`a pending ${kind} of any amount`, kind, unit('Any'), [], undefined],
+    [`a pending ${kind}`, kind, fungible('100'), [], '100'],
+    [
+      `a ${kind} of any amount`,
+      kind,
+      unit('Any'),
+      [fungible('60'), fungible('40')],
+      '100',
+    ],
+    [
+      `a ${kind} that differs from the invoice`,
+      kind,
+      fungible('100'),
+      [fungible('90')],
+      '90',
+    ],
+  ]),
+  [
+    'an issuance',
+    'Issuance',
+    null,
+    [fungible('500'), fungible('1000')],
+    '1500',
+  ],
+];
+for (const [name, kind, requested, assignments, amount] of HISTORY_AMOUNTS)
+  test(`history amount of ${name}`, () => {
+    const transfer = map.transfer({
+      idx: 1,
+      batchTransferIdx: 1,
+      createdAt: '100',
+      updatedAt: '101',
+      status: 'Settled',
+      requestedAssignment: requested,
+      assignments,
+      kind,
+      txid: null,
+      recipientId: null,
+      receiveUtxo: null,
+      changeUtxos: [],
+      expiration: null,
+      transportEndpoints: [],
+      invoiceString: null,
+      consignmentPath: null,
+    });
+    assert.equal(transfer.amountBaseUnits, amount);
+    assert.equal(
+      transfer.amount,
+      amount !== undefined && Number.isSafeInteger(Number(amount))
+        ? Number(amount)
+        : undefined
+    );
+    // The fields of rgb-lib stay as they are.
+    assert.deepEqual(
+      transfer.requestedAssignment,
+      requested ? map.assignment(requested) : undefined
+    );
+    assert.deepEqual(transfer.assignments, assignments.map(map.assignment));
+  });
 test('history maps link transfers and link rights', () => {
   const transfer = map.transfer({
     idx: 5,
@@ -3348,6 +3523,89 @@ test('begin steps send their positional arguments and never a dry run', async ()
   await wallet.dispose();
 });
 
+const PENDING_TXID = 'ab'.repeat(32);
+
+test('pending vanilla transactions are listed and aborted offline, watch-only too', async () => {
+  const seen = [];
+  const overrides = {
+    async listPendingVanillaTxs(...args) {
+      seen.push(['list', ...args]);
+      return ['CreateUtxos', 'SendBtc', 'Drain'].map((type) => ({
+        txid: PENDING_TXID,
+        type,
+      }));
+    },
+    async abortPendingVanillaTx(...args) {
+      seen.push(['abort', ...args]);
+      return null;
+    },
+  };
+  for (const watchOnly of [false, true]) {
+    seen.length = 0;
+    const { wallet: signing, native, calls } = fixture(overrides);
+    const wallet = watchOnly
+      ? new RgbLibRn(params, PUBLIC_KEYS, () => native)
+      : signing;
+    await wallet.init();
+    assert.deepEqual(await wallet.beginEnd.listPendingVanillaTxs(), [
+      { txid: PENDING_TXID, type: 'CreateUtxos' },
+      { txid: PENDING_TXID, type: 'SendBtc' },
+      { txid: PENDING_TXID, type: 'Drain' },
+    ]);
+    assert.equal(
+      await wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID.toUpperCase()),
+      undefined
+    );
+    assert.deepEqual(seen, [
+      ['list', 'handle-1'],
+      ['abort', 'handle-1', PENDING_TXID],
+    ]);
+    assert.ok(!calls.some((c) => c[0] === 'goOnline'));
+    await wallet.dispose();
+  }
+});
+
+test('abortPendingVanillaTx refuses a bad txid before native and keeps the rgb-lib error', async () => {
+  let aborts = 0;
+  const { wallet } = fixture({
+    async abortPendingVanillaTx() {
+      aborts += 1;
+      throw Object.assign(new Error('Pending vanilla TX cannot be aborted'), {
+        code: 'RGB_LIB_CannotAbortPendingVanillaTx',
+      });
+    },
+    async listPendingVanillaTxs() {
+      return [{ txid: PENDING_TXID, type: 'Unknown' }];
+    },
+  });
+  await assert.rejects(
+    wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID),
+    code('WALLET_NOT_INITIALIZED')
+  );
+  await wallet.init();
+  for (const txid of [undefined, null, 1, '', 'ab', `${PENDING_TXID}0`])
+    await assert.rejects(
+      wallet.beginEnd.abortPendingVanillaTx(txid),
+      code('INVALID_PARAMS')
+    );
+  assert.equal(aborts, 0);
+  await assert.rejects(
+    wallet.beginEnd.abortPendingVanillaTx(PENDING_TXID),
+    (error) => {
+      assert.equal(error.code, 'NATIVE_ERROR');
+      assert.equal(error.operation, 'abortPendingVanillaTx');
+      assert.equal(error.cause.code, 'RGB_LIB_CannotAbortPendingVanillaTx');
+      return true;
+    }
+  );
+  assert.equal(aborts, 1);
+  await assert.rejects(
+    wallet.beginEnd.listPendingVanillaTxs(),
+    code('INVALID_NATIVE_RESPONSE')
+  );
+  await wallet.dispose();
+});
+
 test('skipSync: true is refused where rgb-lib cannot honor it, before native', async () => {
   const { wallet, calls } = await beginEndWallet();
   const before = calls.length;
@@ -3563,7 +3821,14 @@ test('allowRecklessSchemas: true opens a mainnet wallet with every schema', asyn
 });
 
 test('allowRecklessSchemas: other networks always open with every schema', async () => {
-  for (const network of ['regtest', 'testnet', 'testnet4', 'signet', 'utexo'])
+  for (const network of [
+    'regtest',
+    'testnet',
+    'testnet4',
+    'signet',
+    'signet_custom',
+    'utexo',
+  ])
     for (const flag of [undefined, false, true]) {
       const { wallet, calls } = networkFixture(network, {
         allowRecklessSchemas: flag,

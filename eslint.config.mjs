@@ -18,6 +18,7 @@ const runtimeGlobals = {
   TextDecoder: 'readonly',
   AbortController: 'readonly',
   fetch: 'readonly',
+  XMLHttpRequest: 'readonly',
   Buffer: 'readonly',
   globalThis: 'readonly',
 };
@@ -29,6 +30,7 @@ const nodeGlobals = {
   setImmediate: 'readonly',
   clearImmediate: 'readonly',
   structuredClone: 'readonly',
+  Response: 'readonly',
 };
 
 const commonJsGlobals = {

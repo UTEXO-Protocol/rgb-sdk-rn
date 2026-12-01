@@ -120,6 +120,7 @@ export type NativeOperation = {
   batchTransferIdx: number;
   entropy: string;
 };
+export type NativePendingVanillaTx = { txid: string; type: string };
 export type NativeRuntimeInfo = {
   version: string;
   sourceRevision: string;
@@ -157,6 +158,13 @@ export type NativeIdentity = {
   id: string;
   network: string;
   masterFingerprint: string;
+};
+
+export type NativeBackupInfo = {
+  /** rgb-lib `backupInfo()`: the wallet changed since its last backup. */
+  required: boolean;
+  /** The text of `setVssState`, or null when there is none. */
+  vssState: string | null;
 };
 
 export interface Spec extends TurboModule {
@@ -329,6 +337,9 @@ export interface Spec extends TurboModule {
     skipSync: boolean
   ): Promise<string>;
   sendBtcEnd(handle: string, signedPsbt: string): Promise<string>;
+  /** The begun BTC operations that still reserve their inputs; works offline. */
+  listPendingVanillaTxs(handle: string): Promise<NativePendingVanillaTx[]>;
+  abortPendingVanillaTx(handle: string, txid: string): Promise<void>;
   sendBegin(
     handle: string,
     invoice: string,
@@ -406,6 +417,34 @@ export interface Spec extends TurboModule {
     backupPath: string,
     password: string,
     dataDir: string
+  ): Promise<void>;
+  /** rgb-lib `backupInfo()` and the VSS state of `setVssState`. */
+  backupInfo(handle: string): Promise<NativeBackupInfo>;
+  /**
+   * Saves what the wallet knows about its VSS backup, a text native does not
+   * read. It is a file in the wallet's own directory, so a replacing restore
+   * or a rollback swaps it with the wallet. Every restore drops the one in
+   * the backup.
+   */
+  setVssState(handle: string, state: string): Promise<void>;
+  /**
+   * Restores a backup given as base64 (native writes it to a private
+   * temporary file and always deletes it). With `replaceFingerprint` null,
+   * `dataDir` must be empty, as `restoreBackup`. Otherwise it must hold the
+   * closed wallet with that fingerprint: it is moved aside and the backup (of
+   * the same wallet) is restored in its place. A failed restore puts the old
+   * wallet back. The old wallet is kept until the next `openWallet`: when the
+   * restored wallet opens, the old one is deleted; when it does not, the old
+   * one is put back and `openWallet` rejects with `RESTORE_ROLLED_BACK`.
+   * `vssState` (see `setVssState`) is installed together with the restored
+   * wallet; with null it has none.
+   */
+  restoreBackupBytes(
+    backupBase64: string,
+    password: string,
+    dataDir: string,
+    replaceFingerprint: string | null,
+    vssState: string | null
   ): Promise<void>;
 }
 

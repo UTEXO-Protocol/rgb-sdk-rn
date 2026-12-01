@@ -48,6 +48,20 @@ export function isCannotEndTransfer(error: unknown): boolean {
   return cause?.code === 'RGB_LIB_CannotEndTransfer';
 }
 
+/**
+ * The bridge code of a native rejection that guardNative mapped: an Error
+ * from the bridge carries `code`, a plain rejection is wrapped.
+ */
+export function nativeRejectionCode(error: unknown): string | undefined {
+  const cause = (
+    error as {
+      cause?: { code?: unknown; rejection?: { code?: unknown } };
+    } | null
+  )?.cause;
+  const code = cause?.code ?? cause?.rejection?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
 /** Platform rejections never reach callers; only WalletBackendError does. */
 export function toBackendError(error: unknown, operation: string): EngineError {
   if (isEngineError(error)) return error;

@@ -48,7 +48,7 @@
     "codegen:rgb-lib": "node scripts/generate-rgb-lib-bridge.mjs && node scripts/generate-rgb-lib-dtos.mjs",
     "test:rgb-lib:ios": "node scripts/check-rgb-lib-ios.mjs",
     "test:rgb-lib:android": "node scripts/check-rgb-lib-android.mjs",
-    "test:rgb-lib": "bob build && node scripts/generate-rgb-lib-bridge.mjs --check && node scripts/generate-rgb-lib-dtos.mjs --check && node --experimental-loader ./tests/support/rn-stub-loader.mjs --test tests/rgb-lib.test.mjs",
+    "test:rgb-lib": "bob build && node scripts/generate-rgb-lib-bridge.mjs --check && node scripts/generate-rgb-lib-dtos.mjs --check && node --experimental-loader ./tests/support/rn-stub-loader.mjs --test tests/rgb-lib.test.mjs tests/vss.test.mjs",
     "build": "bob build",
     "build:watch": "tsc -w",
     "prettier": "prettier --write \"**/*.{js,mjs,cjs,ts,tsx}\"",
@@ -77,7 +77,7 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@utexo/rgb-sdk-core": "^1.0.0-beta.11",
+    "@utexo/rgb-sdk-core": "^1.0.0-beta.12",
     "react": "*",
     "react-native": "*"
   },
@@ -87,7 +87,7 @@
     "@types/react": "^19.2.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
-    "@utexo/rgb-sdk-core": "1.0.0-beta.11",
+    "@utexo/rgb-sdk-core": "1.0.0-beta.12",
     "del-cli": "^6.0.0",
     "eslint": "^9.35.0",
     "eslint-config-prettier": "^10.1.8",
@@ -98,7 +98,9 @@
     "typescript": "^5.9.2"
   },
   "dependencies": {
+    "@noble/ciphers": "2.0.1",
     "@noble/hashes": "2.0.1",
+    "@noble/secp256k1": "3.0.0",
     "@scure/bip32": "^2.0.1"
   },
   "react-native-builder-bob": {

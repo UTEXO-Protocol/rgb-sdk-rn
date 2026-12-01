@@ -1250,6 +1250,11 @@
     "@jridgewell/resolve-uri" "^3.1.0"
     "@jridgewell/sourcemap-codec" "^1.4.14"
 
+"@noble/ciphers@2.0.1":
+  version "2.0.1"
+  resolved "https://registry.npmjs.org/@noble/ciphers/-/ciphers-2.0.1.tgz"
+  integrity sha512-xHK3XHPUW8DTAobU+G0XT+/w+JLM7/8k1UFdB5xg/zTFPnFCobhftzw8wl4Lw2aq/Rvir5pxfZV5fEazmeCJ2g==
+
 "@noble/curves@2.0.1":
   version "2.0.1"
   resolved "https://registry.npmjs.org/@noble/curves/-/curves-2.0.1.tgz"
@@ -1626,10 +1631,10 @@
     "@typescript-eslint/types" "8.55.0"
     eslint-visitor-keys "^4.2.1"
 
-"@utexo/rgb-sdk-core@1.0.0-beta.11":
-  version "1.0.0-beta.11"
-  resolved "https://registry.npmjs.org/@utexo/rgb-sdk-core/-/rgb-sdk-core-1.0.0-beta.11.tgz"
-  integrity sha512-EnZcLgwrb3phaLf7rIbKavpyZb+C2SEPq2EPdIULk7z0PDS1bR7pgylkXN00neB/k/RmkYlFD2aeD2jV//ooTg==
+"@utexo/rgb-sdk-core@1.0.0-beta.12":
+  version "1.0.0-beta.12"
+  resolved "https://registry.npmjs.org/@utexo/rgb-sdk-core/-/rgb-sdk-core-1.0.0-beta.12.tgz"
+  integrity sha512-z8p9yKbPpwKs017t5eqbf3bh2qFUJMRGXkCfai1+J3U82RFsdzgZLE1Sgn8ojcphs9w447mxPycASozhXPFsQQ==
   dependencies:
     "@noble/hashes" "^2.0.1"
     "@noble/secp256k1" "3.0.0"

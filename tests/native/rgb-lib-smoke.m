@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@8], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@10], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -60,6 +60,9 @@ int main(void) {
     NSDictionary *noMetadata = [RgbLibSwiftHelper execute:@"getAssetMetadata" params:@{@"handle":handle, @"assetId":@"rgb:smoke-asset"}];
     check([noMetadata[@"error"][@"code"] isEqual:@"RGB_LIB_AssetNotFound"], "Unknown asset metadata did not map to RGB_LIB_AssetNotFound");
     check([call(@"deleteTransfers", @{@"handle":handle, @"batchTransferIdx":NSNull.null, @"noAssetOnly":@NO}) isEqual:@NO], "deleteTransfers changed an empty wallet");
+    check([call(@"listPendingVanillaTxs", @{@"handle":handle}) count] == 0, "Unexpected pending vanilla transactions");
+    NSDictionary *notPending = [RgbLibSwiftHelper execute:@"abortPendingVanillaTx" params:@{@"handle":handle, @"txid":[@"" stringByPaddingToLength:64 withString:@"ab" startingAtIndex:0]}];
+    check([notPending[@"error"][@"code"] isEqual:@"RGB_LIB_CannotAbortPendingVanillaTx"], "Unknown pending transaction did not map to RGB_LIB_CannotAbortPendingVanillaTx");
     NSDictionary *missing = [RgbLibSwiftHelper execute:@"getAssetBalance" params:@{@"handle":handle, @"assetId":@"rgb:smoke-asset"}];
     check([missing[@"error"][@"code"] isEqual:@"RGB_LIB_AssetNotFound"], "Unknown asset did not map to RGB_LIB_AssetNotFound");
     NSDictionary *balance = call(@"getBtcBalance", @{@"handle":handle, @"skipSync":@YES});
@@ -129,6 +132,35 @@ int main(void) {
     check([foreign[@"invoice"] containsString:@"/sb:"], "Standard signet invoice must use sb, not sbc");
     check([call(@"decodeInvoice", @{@"handle":signet, @"invoice":foreign[@"invoice"]})[@"network"] isEqual:@"signet"], "Signet invoice decoded as another network");
     call(@"closeWallet", @{@"handle":signet});
+    // signet_custom is rgb-lib's SignetCustom: sbc invoices, which the bridge names "utexo".
+    NSMutableDictionary *customParams = [params mutableCopy];
+    customParams[@"dataDir"] = [base stringByAppendingPathComponent:@"signet-custom"];
+    customParams[@"network"] = @"signet_custom";
+    NSString *custom = call(@"openWallet", customParams);
+    NSDictionary *customIdentity = call(@"getWalletIdentity", @{@"handle":custom});
+    check([customIdentity[@"network"] isEqual:@"signet_custom"], "Custom signet identity has another network");
+    check([call(@"getAddress", @{@"handle":custom, @"rotate":@NO}) hasPrefix:@"tb1"], "Custom signet address must be tb1");
+    NSDictionary *customReceive = call(@"receive", @{
+      @"handle":custom, @"witness":@YES, @"assetId":NSNull.null,
+      @"amount":@"5", @"expirationTimestamp":expiry,
+      @"transportEndpoints":@[], @"minConfirmations":@1
+    });
+    check([customReceive[@"invoice"] containsString:@"/sbc:"], "Custom signet invoice must use sbc");
+    check([call(@"decodeInvoice", @{@"handle":custom, @"invoice":customReceive[@"invoice"]})[@"network"] isEqual:@"utexo"], "Custom signet invoice decoded as another network");
+    NSMutableDictionary *customSend = [sendParams mutableCopy];
+    [customSend addEntriesFromDictionary:@{@"handle":custom, @"invoice":foreign[@"invoice"], @"amount":@"5"}];
+    check([[RgbLibSwiftHelper execute:@"send" params:customSend][@"error"][@"message"] isEqual:@"Invoice network does not match wallet"], "Custom signet wallet accepted a signet invoice");
+    call(@"closeWallet", @{@"handle":custom});
+    custom = call(@"openWallet", customParams);
+    check([customIdentity isEqual:call(@"getWalletIdentity", @{@"handle":custom})], "Custom signet identity changed on reopen");
+    call(@"closeWallet", @{@"handle":custom});
+    customParams[@"network"] = @"signet";
+    check([[RgbLibSwiftHelper execute:@"openWallet" params:customParams][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Custom signet storage was reused on standard signet");
+    // The same from a standard signet wallet (what the SDK's utexo opens).
+    signet = call(@"openWallet", signetParams);
+    [customSend addEntriesFromDictionary:@{@"handle":signet, @"invoice":customReceive[@"invoice"]}];
+    check([[RgbLibSwiftHelper execute:@"send" params:customSend][@"error"][@"message"] isEqual:@"Invoice network does not match wallet"], "Signet wallet accepted a custom signet invoice");
+    call(@"closeWallet", @{@"handle":signet});
     // Old custom-signet profiles must not be silently reopened on standard signet.
     NSMutableDictionary *legacyUtexoParams = [params mutableCopy];
     legacyUtexoParams[@"dataDir"] = [base stringByAppendingPathComponent:@"legacy-utexo"];
@@ -186,7 +218,157 @@ int main(void) {
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring exported bytes");
     check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Address changed after restoring exported bytes");
+
+    // backupInfo, and restoreBackupBytes replacing the closed wallet (VSS restore).
+    NSDictionary *info = call(@"backupInfo", @{@"handle":handle});
+    check([info[@"required"] isKindOfClass:NSNumber.class] && [info[@"vssState"] isEqual:NSNull.null], "backupInfo returned unexpected values");
+    call(@"setVssState", @{@"handle":handle, @"state":@"known-old"});
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "backupInfo missed the VSS state");
+    // A backup made now has this state inside; a restore must not bring it back.
+    NSString *withState = call(@"exportBackup", @{@"handle":handle, @"password":@"smoke-test-password"});
+    NSString *fingerprint = call(@"getWalletIdentity", @{@"handle":handle})[@"masterFingerprint"];
+    NSString *rotated = call(@"getAddress", @{@"handle":handle, @"rotate":@YES});
+    check(![rotated isEqual:address], "Rotation kept the backed-up address");
+    NSDictionary *replace = @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":byteRestored, @"replaceFingerprint":fingerprint, @"vssState":@"known-new"};
+    NSDictionary *inUse = [RgbLibSwiftHelper execute:@"restoreBackupBytes" params:replace];
+    check([inUse[@"error"][@"code"] isEqual:@"WALLET_STORAGE_IN_USE"], "A replacing restore ran on an open wallet");
     call(@"closeWallet", @{@"handle":handle});
+    NSMutableDictionary *wrongReplace = [replace mutableCopy];
+    wrongReplace[@"password"] = @"wrong";
+    check([[RgbLibSwiftHelper execute:@"restoreBackupBytes" params:wrongReplace][@"error"][@"code"] isEqual:@"RGB_LIB_WrongPassword"], "Wrong password did not fail the replacing restore");
+    NSMutableDictionary *otherWallet = [replace mutableCopy];
+    otherWallet[@"replaceFingerprint"] = @"ffffffff";
+    check([[RgbLibSwiftHelper execute:@"restoreBackupBytes" params:otherWallet][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Replaced a wallet with another fingerprint");
+    handle = call(@"openWallet", params);
+    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "A failed restore changed the wallet");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "A failed restore or a reopen changed the VSS state");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A restored wallet that does not open: the previous one comes back.
+    NSString *walletDir = [byteRestored stringByAppendingPathComponent:fingerprint];
+    NSString *previous = [byteRestored stringByAppendingPathComponent:@".restore-previous"];
+    call(@"restoreBackupBytes", replace);
+    check([fm fileExistsAtPath:previous], "The previous wallet was not kept until the restored one opens");
+    void (^corruptWallet)(void) = ^{
+      for (NSString *name in [fm subpathsOfDirectoryAtPath:walletDir error:nil]) {
+        NSString *path = [walletDir stringByAppendingPathComponent:name];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:path isDirectory:&isDir] && !isDir && ![name hasSuffix:@"rgb-sdk-profile.json"])
+          [[@"not a database" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
+      }
+    };
+    corruptWallet();
+    NSDictionary *rolledBack = [RgbLibSwiftHelper execute:@"openWallet" params:params];
+    check([rolledBack[@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A restored wallet that does not open was kept");
+    check(![fm fileExistsAtPath:previous], "Rollback left the set-aside directory");
+    handle = call(@"openWallet", params);
+    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Rollback did not bring the previous wallet back");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "Rollback did not bring the previous VSS state back");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // Opens the wallet, checks that it is the previous one, and closes it.
+    void (^checkPrevious)(NSString *) = ^(NSString *when) {
+      NSString *opened = call(@"openWallet", params);
+      check([rotated isEqual:call(@"getAddress", @{@"handle":opened, @"rotate":@NO})], [when stringByAppendingString:@": not the previous wallet"].UTF8String);
+      check([call(@"backupInfo", @{@"handle":opened})[@"vssState"] isEqual:@"known-old"], [when stringByAppendingString:@": not the previous VSS state"].UTF8String);
+      check(![fm fileExistsAtPath:previous], [when stringByAppendingString:@": the set-aside directory is left"].UTF8String);
+      call(@"closeWallet", @{@"handle":opened});
+    };
+
+    // The profile cannot be replaced, by the restore or its rollback: the next
+    // open puts the previous wallet back.
+    NSString *marker = [byteRestored stringByAppendingPathComponent:@"rgb-sdk-profile.json"];
+    check([fm setAttributes:@{NSFileImmutable:@YES} ofItemAtPath:marker error:nil], "Cannot lock the profile");
+    NSDictionary *unsaved = [RgbLibSwiftHelper execute:@"restoreBackupBytes" params:replace];
+    check([fm setAttributes:@{NSFileImmutable:@NO} ofItemAtPath:marker error:nil], "Cannot unlock the profile");
+    check(unsaved[@"error"] != nil, "A restore that could not save the profile succeeded");
+    checkPrevious(@"After a failed profile write");
+
+    // Killed after the profile was written, before the restored wallet was installed.
+    call(@"restoreBackupBytes", replace);
+    check([fm removeItemAtPath:walletDir error:nil], "Cannot remove the restored wallet");
+    checkPrevious(@"Killed before the install");
+
+    // A directory that cannot be deleted stands in for a kill while deleting:
+    // the wallet must already be out of place, not half deleted in it.
+    NSString *discarded = [byteRestored stringByAppendingPathComponent:@".restore-discarded"];
+    void (^blockDeleting)(void) = ^{
+      NSString *blocked = [walletDir stringByAppendingPathComponent:@"blocked"];
+      check([fm createDirectoryAtPath:blocked withIntermediateDirectories:NO attributes:nil error:nil]
+        && [fm createFileAtPath:[blocked stringByAppendingPathComponent:@"file"] contents:nil attributes:nil]
+        && [fm setAttributes:@{NSFilePosixPermissions:@0500} ofItemAtPath:blocked error:nil], "Cannot block deleting");
+    };
+    void (^unblockDeleting)(void) = ^{
+      check([fm fileExistsAtPath:discarded], "Deleting was not blocked");
+      for (NSString *name in [fm subpathsOfDirectoryAtPath:discarded error:nil])
+        if ([name.lastPathComponent isEqual:@"blocked"])
+          [fm setAttributes:@{NSFilePosixPermissions:@0700} ofItemAtPath:[discarded stringByAppendingPathComponent:name] error:nil];
+    };
+    call(@"restoreBackupBytes", replace);
+    corruptWallet();
+    blockDeleting();
+    check([[RgbLibSwiftHelper execute:@"openWallet" params:params][@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A rollback needs the restored wallet deleted");
+    checkPrevious(@"After an interrupted rollback");
+    unblockDeleting();
+    checkPrevious(@"After the rollback cleanup");
+    check(![fm fileExistsAtPath:discarded], "The discarded wallet was not deleted later");
+
+    // The same for the previous wallet, once the restored one opens.
+    blockDeleting();
+    call(@"restoreBackupBytes", replace);
+    NSArray *tmpLeft = [[fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'rgb-backup-'"]];
+    check(tmpLeft.count == 0, "restoreBackupBytes left a temporary backup file");
+    handle = call(@"openWallet", params);
+    NSArray *afterReplace = [fm contentsOfDirectoryAtPath:byteRestored error:nil];
+    check(![afterReplace containsObject:@".restore"] && ![afterReplace containsObject:@".restore-previous"], "Opening the restored wallet left staging directories");
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after a replacing restore");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Replacing restore kept the newer address");
+    check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-new"], "Replacing restore did not install its VSS state");
+    call(@"closeWallet", @{@"handle":handle});
+    unblockDeleting();
+    handle = call(@"openWallet", params);
+    check(![fm fileExistsAtPath:discarded], "The replaced wallet was not deleted later");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The cleanup changed the restored wallet");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A replacing restore killed after setting the wallet aside: open puts it back.
+    [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
+    check([fm moveItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil], "Could not simulate an interrupted restore");
+    handle = call(@"openWallet", params);
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Open did not recover the set-aside wallet");
+    check(![fm fileExistsAtPath:previous], "Recovery left the set-aside directory");
+    call(@"closeWallet", @{@"handle":handle});
+    // Killed after installing the new wallet: it opens, so open drops the old one.
+    [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
+    [fm copyItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil];
+    handle = call(@"openWallet", params);
+    check(![fm fileExistsAtPath:previous], "Recovery kept the replaced wallet");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // restoreBackupBytes into an empty directory, as restoreBackup.
+    NSString *bytesFresh = [base stringByAppendingPathComponent:@"bytes-fresh"];
+    call(@"restoreBackupBytes", @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":bytesFresh, @"replaceFingerprint":NSNull.null});
+    params[@"dataDir"] = bytesFresh;
+    handle = call(@"openWallet", params);
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring bytes");
+    call(@"closeWallet", @{@"handle":handle});
+
+    // A local restore (from bytes or a file) of a backup that has a VSS state
+    // inside: the wallet has none, so it cannot replace the server copy.
+    NSString *stateFile = [base stringByAppendingPathComponent:@"with-state.backup"];
+    [[[NSData alloc] initWithBase64EncodedString:withState options:0] writeToFile:stateFile atomically:YES];
+    NSString *stateBytes = [base stringByAppendingPathComponent:@"state-bytes"];
+    NSString *statePath = [base stringByAppendingPathComponent:@"state-file"];
+    call(@"restoreBackupBytes", @{@"backupBase64":withState, @"password":@"smoke-test-password", @"dataDir":stateBytes, @"replaceFingerprint":NSNull.null, @"vssState":NSNull.null});
+    call(@"restoreBackup", @{@"dataDir":statePath, @"backupPath":stateFile, @"password":@"smoke-test-password"});
+    for (NSString *dir in @[stateBytes, statePath]) {
+      params[@"dataDir"] = dir;
+      handle = call(@"openWallet", params);
+      check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The backup with a VSS state did not restore");
+      check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:NSNull.null], "A local restore brought a VSS state back");
+      call(@"closeWallet", @{@"handle":handle});
+    }
+    params[@"dataDir"] = byteRestored;
 
     // Watch-only: public keys from the profile, no mnemonic.
     NSDictionary *profile = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[restored stringByAppendingPathComponent:@"rgb-sdk-profile.json"]] options:0 error:nil];

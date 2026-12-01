@@ -249,12 +249,15 @@ int main(void) {
     NSString *previous = [byteRestored stringByAppendingPathComponent:@".restore-previous"];
     call(@"restoreBackupBytes", replace);
     check([fm fileExistsAtPath:previous], "The previous wallet was not kept until the restored one opens");
-    for (NSString *name in [fm subpathsOfDirectoryAtPath:walletDir error:nil]) {
-      NSString *path = [walletDir stringByAppendingPathComponent:name];
-      BOOL isDir = NO;
-      if ([fm fileExistsAtPath:path isDirectory:&isDir] && !isDir && ![name hasSuffix:@"rgb-sdk-profile.json"])
-        [[@"not a database" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
-    }
+    void (^corruptWallet)(void) = ^{
+      for (NSString *name in [fm subpathsOfDirectoryAtPath:walletDir error:nil]) {
+        NSString *path = [walletDir stringByAppendingPathComponent:name];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:path isDirectory:&isDir] && !isDir && ![name hasSuffix:@"rgb-sdk-profile.json"])
+          [[@"not a database" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
+      }
+    };
+    corruptWallet();
     NSDictionary *rolledBack = [RgbLibSwiftHelper execute:@"openWallet" params:params];
     check([rolledBack[@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A restored wallet that does not open was kept");
     check(![fm fileExistsAtPath:previous], "Rollback left the set-aside directory");
@@ -263,6 +266,55 @@ int main(void) {
     check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "Rollback did not bring the previous VSS state back");
     call(@"closeWallet", @{@"handle":handle});
 
+    // Opens the wallet, checks that it is the previous one, and closes it.
+    void (^checkPrevious)(NSString *) = ^(NSString *when) {
+      NSString *opened = call(@"openWallet", params);
+      check([rotated isEqual:call(@"getAddress", @{@"handle":opened, @"rotate":@NO})], [when stringByAppendingString:@": not the previous wallet"].UTF8String);
+      check([call(@"backupInfo", @{@"handle":opened})[@"vssState"] isEqual:@"known-old"], [when stringByAppendingString:@": not the previous VSS state"].UTF8String);
+      check(![fm fileExistsAtPath:previous], [when stringByAppendingString:@": the set-aside directory is left"].UTF8String);
+      call(@"closeWallet", @{@"handle":opened});
+    };
+
+    // The profile cannot be replaced, by the restore or its rollback: the next
+    // open puts the previous wallet back.
+    NSString *marker = [byteRestored stringByAppendingPathComponent:@"rgb-sdk-profile.json"];
+    check([fm setAttributes:@{NSFileImmutable:@YES} ofItemAtPath:marker error:nil], "Cannot lock the profile");
+    NSDictionary *unsaved = [RgbLibSwiftHelper execute:@"restoreBackupBytes" params:replace];
+    check([fm setAttributes:@{NSFileImmutable:@NO} ofItemAtPath:marker error:nil], "Cannot unlock the profile");
+    check(unsaved[@"error"] != nil, "A restore that could not save the profile succeeded");
+    checkPrevious(@"After a failed profile write");
+
+    // Killed after the profile was written, before the restored wallet was installed.
+    call(@"restoreBackupBytes", replace);
+    check([fm removeItemAtPath:walletDir error:nil], "Cannot remove the restored wallet");
+    checkPrevious(@"Killed before the install");
+
+    // A directory that cannot be deleted stands in for a kill while deleting:
+    // the wallet must already be out of place, not half deleted in it.
+    NSString *discarded = [byteRestored stringByAppendingPathComponent:@".restore-discarded"];
+    void (^blockDeleting)(void) = ^{
+      NSString *blocked = [walletDir stringByAppendingPathComponent:@"blocked"];
+      check([fm createDirectoryAtPath:blocked withIntermediateDirectories:NO attributes:nil error:nil]
+        && [fm createFileAtPath:[blocked stringByAppendingPathComponent:@"file"] contents:nil attributes:nil]
+        && [fm setAttributes:@{NSFilePosixPermissions:@0500} ofItemAtPath:blocked error:nil], "Cannot block deleting");
+    };
+    void (^unblockDeleting)(void) = ^{
+      check([fm fileExistsAtPath:discarded], "Deleting was not blocked");
+      for (NSString *name in [fm subpathsOfDirectoryAtPath:discarded error:nil])
+        if ([name.lastPathComponent isEqual:@"blocked"])
+          [fm setAttributes:@{NSFilePosixPermissions:@0700} ofItemAtPath:[discarded stringByAppendingPathComponent:name] error:nil];
+    };
+    call(@"restoreBackupBytes", replace);
+    corruptWallet();
+    blockDeleting();
+    check([[RgbLibSwiftHelper execute:@"openWallet" params:params][@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A rollback needs the restored wallet deleted");
+    checkPrevious(@"After an interrupted rollback");
+    unblockDeleting();
+    checkPrevious(@"After the rollback cleanup");
+    check(![fm fileExistsAtPath:discarded], "The discarded wallet was not deleted later");
+
+    // The same for the previous wallet, once the restored one opens.
+    blockDeleting();
     call(@"restoreBackupBytes", replace);
     NSArray *tmpLeft = [[fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'rgb-backup-'"]];
     check(tmpLeft.count == 0, "restoreBackupBytes left a temporary backup file");
@@ -272,6 +324,11 @@ int main(void) {
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after a replacing restore");
     check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Replacing restore kept the newer address");
     check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-new"], "Replacing restore did not install its VSS state");
+    call(@"closeWallet", @{@"handle":handle});
+    unblockDeleting();
+    handle = call(@"openWallet", params);
+    check(![fm fileExistsAtPath:discarded], "The replaced wallet was not deleted later");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The cleanup changed the restored wallet");
     call(@"closeWallet", @{@"handle":handle});
 
     // A replacing restore killed after setting the wallet aside: open puts it back.

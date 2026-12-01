@@ -99,6 +99,8 @@ private let rgbLockName = ".rgb-sdk.lock"
 private let rgbStageName = ".restore"
 /// The wallet directory a replacing restore set aside; see `recover`.
 private let rgbPreviousName = ".restore-previous"
+/// Directories to delete. Nothing in it is ever opened or put back; see `discard`.
+private let rgbDiscardedName = ".restore-discarded"
 /// The text of `setVssState`, in the wallet directory. rgb-lib's backups
 /// include it; `stage` drops it.
 private let rgbVssStateName = "rgb-sdk-vss.json"
@@ -239,7 +241,7 @@ public final class RgbLibSwiftHelper: NSObject {
         throw RgbBridgeFailure(code: "RESTORE_ROLLED_BACK", message: "The restored wallet does not open; the previous wallet was put back")
       }
       // The restored wallet opens: the previous one can go.
-      if pending { try FileManager.default.removeItem(at: lease.root.appendingPathComponent(rgbPreviousName)) }
+      if pending { try discard(lease, lease.root.appendingPathComponent(rgbPreviousName)) }
       session = RgbLibSession(wallet: wallet, lease: lease, profile: profile, reuse: try p.bool("reuseAddresses"))
       try session.save()
     } catch {
@@ -257,14 +259,16 @@ public final class RgbLibSwiftHelper: NSObject {
     registry.lock(); sessions[handle] = session; registry.unlock()
     return handle
   }
-  /// The state a replacing restore left. Every step of `replaceWallet` is a
-  /// rename, so `.restore-previous` holds the old wallet directory and
-  /// profile, and the state is one of: the old wallet set aside and none
-  /// installed (the app was killed midway: put it back), or both present.
-  /// Both present is a restore not yet opened: returns `true`, and `open`
-  /// keeps the restored wallet once it opens, or calls `rollback`.
+  /// The state a replacing restore left, which may have failed or been killed
+  /// at any step. The last step of `replaceWallet` is the rename that installs
+  /// the restored wallet, and wallet directories are only ever renamed in and
+  /// out of place. So both wallets present is a complete restore not yet
+  /// opened: returns `true`, and `open` keeps the restored wallet once it
+  /// opens, or calls `rollback`. In any other state the previous wallet and
+  /// its profile are put back.
   private static func recover(_ lease: RgbLibLease) throws -> Bool {
     let fm = FileManager.default
+    try? fm.removeItem(at: lease.root.appendingPathComponent(rgbDiscardedName))
     let previous = lease.root.appendingPathComponent(rgbPreviousName)
     guard fm.fileExists(atPath: previous.path) else { return false }
     try? fm.removeItem(at: lease.root.appendingPathComponent(rgbStageName))
@@ -277,22 +281,36 @@ public final class RgbLibSwiftHelper: NSObject {
   }
   private static func asideWallets(_ previous: URL) throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at: previous, includingPropertiesForKeys: [.isDirectoryKey])
-      .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+      .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
+  }
+  /// Deletes a directory that may hold a wallet. Deleting is not atomic, and
+  /// rgb-lib opens a half-deleted wallet as a new empty one, so the directory
+  /// is first renamed away. What cannot be deleted now is deleted by a later
+  /// `recover`.
+  private static func discard(_ lease: RgbLibLease, _ dir: URL) throws {
+    let fm = FileManager.default
+    let discarded = lease.root.appendingPathComponent(rgbDiscardedName)
+    try fm.createDirectory(at: discarded, withIntermediateDirectories: true)
+    try fm.moveItem(at: dir, to: discarded.appendingPathComponent(UUID().uuidString))
+    try? fm.removeItem(at: discarded)
   }
   /// Puts the wallet and profile a replacing restore set aside back in place.
+  /// Only renames, so it needs no disk space, and `recover` finishes it if it
+  /// fails or is killed.
   private static func rollback(_ lease: RgbLibLease) throws {
     let fm = FileManager.default
     let previous = lease.root.appendingPathComponent(rgbPreviousName)
     for old in try asideWallets(previous) {
       let target = lease.root.appendingPathComponent(old.lastPathComponent)
-      if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+      if fm.fileExists(atPath: target.path) { try discard(lease, target) }
       try fm.moveItem(at: old, to: target)
     }
     let profile = previous.appendingPathComponent(rgbProfileName)
-    if fm.fileExists(atPath: profile.path) {
-      try Data(contentsOf: profile).write(to: lease.root.appendingPathComponent(rgbProfileName), options: .atomic)
+    if fm.fileExists(atPath: profile.path),
+      Darwin.rename(profile.path, lease.root.appendingPathComponent(rgbProfileName).path) != 0 {
+      throw RgbBridgeFailure(code: "NATIVE_ERROR", message: "Cannot recover the previous wallet")
     }
-    try fm.removeItem(at: previous)
+    try discard(lease, previous)
   }
   /// Restores the backup into the staging directory and checks its profile.
   /// The VSS state in the backup is replaced by `vssState` (or removed), so
@@ -331,9 +349,10 @@ public final class RgbLibSwiftHelper: NSObject {
   }
   /// Replaces the closed wallet `fingerprint` in `dataDir` with a backup of the
   /// same wallet. The SDK profile stays: the backup must have the same wallet
-  /// id. The old wallet directory and profile are moved aside and the
-  /// restored one moved into place. The old one stays until `open` has opened
-  /// the restored wallet; see `recover`.
+  /// id. The old wallet directory and profile are set aside, the profile is
+  /// updated, and the restored wallet is renamed into place last: a failure
+  /// before that puts the old wallet back. After it, the old one stays until
+  /// `open` has opened the restored wallet; see `recover`.
   private static func replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) throws {
     let lease = try RgbLibLease(dataDir)
     let fm = FileManager.default
@@ -355,25 +374,24 @@ public final class RgbLibSwiftHelper: NSObject {
     }
     let walletDir = lease.root.appendingPathComponent(name)
     let previous = lease.root.appendingPathComponent(rgbPreviousName)
-    try fm.createDirectory(at: previous, withIntermediateDirectories: false)
-    try JSONSerialization.data(withJSONObject: current).write(to: previous.appendingPathComponent(rgbProfileName), options: .atomic)
-    let aside = previous.appendingPathComponent(name)
-    if fm.fileExists(atPath: walletDir.path) {
-      do { try fm.moveItem(at: walletDir, to: aside) } catch {
-        try? fm.removeItem(at: previous)
-        throw error
-      }
-    }
-    do { try fm.moveItem(at: staged.dir, to: walletDir) } catch {
-      if fm.fileExists(atPath: aside.path) { try fm.moveItem(at: aside, to: walletDir) }
-      try? fm.removeItem(at: previous)
-      throw error
-    }
     // The profile keeps the fields the app's parameters are checked against;
     // the cached address is the restored wallet's.
     var merged = current
     merged["cachedAddress"] = staged.profile["cachedAddress"]
-    try JSONSerialization.data(withJSONObject: merged).write(to: marker, options: .atomic)
+    try fm.createDirectory(at: previous, withIntermediateDirectories: false)
+    do {
+      try JSONSerialization.data(withJSONObject: current).write(to: previous.appendingPathComponent(rgbProfileName), options: .atomic)
+      if fm.fileExists(atPath: walletDir.path) {
+        try fm.moveItem(at: walletDir, to: previous.appendingPathComponent(name))
+      }
+      try JSONSerialization.data(withJSONObject: merged).write(to: marker, options: .atomic)
+      // Must stay the last step that can fail.
+      try fm.moveItem(at: staged.dir, to: walletDir)
+    } catch {
+      // If this fails too, the next `recover` puts the old wallet back.
+      try? rollback(lease)
+      throw error
+    }
   }
   /// A backup given as base64, through a private temporary file that is always deleted.
   private static func restoreBytes(_ p: RgbParams) throws {

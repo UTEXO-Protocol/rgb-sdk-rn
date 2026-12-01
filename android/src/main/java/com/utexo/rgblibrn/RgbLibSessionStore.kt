@@ -161,8 +161,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         throw RgbLibBridgeError("RESTORE_ROLLED_BACK", "The restored wallet does not open; the previous wallet was put back")
       }
       // The restored wallet opens: the previous one can go.
-      if (pending && !File(lease.root, PREVIOUS).deleteRecursively())
-        throw java.io.IOException("Cannot remove the replaced wallet")
+      if (pending) discard(lease, File(lease.root, PREVIOUS))
       val session = Session(wallet, lease, profile, p.getBoolean("reuseAddresses"))
       save(session)
       val handle = UUID.randomUUID().toString()
@@ -178,33 +177,56 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     }
   }
   /**
-   * The state a replacing restore left. Every step of [replaceWallet] is a
-   * rename, so [PREVIOUS] holds the old wallet directory and profile, and the
-   * state is one of: the old wallet set aside and none installed (the app was
-   * killed midway: put it back), or both present. Both present is a restore
-   * not yet opened: returns `true`, and [open] keeps the restored wallet once
-   * it opens, or calls [rollback].
+   * The state a replacing restore left, which may have failed or been killed
+   * at any step. The last step of [replaceWallet] is the rename that installs
+   * the restored wallet, and wallet directories are only ever renamed in and
+   * out of place. So both wallets present is a complete restore not yet
+   * opened: returns `true`, and [open] keeps the restored wallet once it
+   * opens, or calls [rollback]. In any other state the previous wallet and
+   * its profile are put back.
    */
   private fun recover(lease: Lease): Boolean {
+    File(lease.root, DISCARDED).deleteRecursively()
     val previous = File(lease.root, PREVIOUS)
     if (!previous.exists()) return false
     File(lease.root, STAGE).deleteRecursively()
-    val aside = previous.listFiles().orEmpty().filter { it.isDirectory }
+    val aside = asideWallets(previous)
     if (aside.isNotEmpty() && aside.all { File(lease.root, it.name).exists() }) return true
     rollback(lease)
     return false
   }
-  /** Puts the wallet and profile a replacing restore set aside back in place. */
+  /** An unreadable directory must not look like an empty one: that would discard the wallet in it. */
+  private fun asideWallets(previous: File): List<File> =
+    (previous.listFiles() ?: throw java.io.IOException("Cannot read the previous wallet")).filter { it.isDirectory }
+  /**
+   * Deletes a directory that may hold a wallet. Deleting is not atomic, and
+   * rgb-lib opens a half-deleted wallet as a new empty one, so the directory
+   * is first renamed away. What cannot be deleted now is deleted by a later
+   * [recover].
+   */
+  private fun discard(lease: Lease, dir: File) {
+    val discarded = File(lease.root, DISCARDED)
+    discarded.mkdir()
+    if (!dir.renameTo(File(discarded, UUID.randomUUID().toString())))
+      throw java.io.IOException("Cannot remove a replaced wallet")
+    discarded.deleteRecursively()
+  }
+  /**
+   * Puts the wallet and profile a replacing restore set aside back in place.
+   * Only renames, so it needs no disk space, and [recover] finishes it if it
+   * fails or is killed.
+   */
   private fun rollback(lease: Lease) {
     val previous = File(lease.root, PREVIOUS)
-    for (old in previous.listFiles().orEmpty().filter { it.isDirectory }) {
+    for (old in asideWallets(previous)) {
       val target = File(lease.root, old.name)
-      if (target.exists() && !target.deleteRecursively()) throw java.io.IOException("Cannot recover the previous wallet")
+      if (target.exists()) discard(lease, target)
       if (!old.renameTo(target)) throw java.io.IOException("Cannot recover the previous wallet")
     }
     val profile = File(previous, PROFILE)
-    if (profile.isFile) write(File(lease.root, PROFILE), JSONObject(profile.readText()))
-    if (!previous.deleteRecursively()) throw java.io.IOException("Cannot recover the previous wallet")
+    if (profile.isFile && !profile.renameTo(File(lease.root, PROFILE)))
+      throw java.io.IOException("Cannot recover the previous wallet")
+    discard(lease, previous)
   }
   /**
    * Restores the backup into the staging directory and checks its profile.
@@ -242,9 +264,10 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
   /**
    * Replaces the closed wallet [fingerprint] in [dataDir] with a backup of the
    * same wallet. The SDK profile stays: the backup must have the same wallet
-   * id. The old wallet directory and profile are set aside and the restored
-   * one renamed into place. The old one stays until [open] has opened the
-   * restored wallet; see [recover].
+   * id. The old wallet directory and profile are set aside, the profile is
+   * updated, and the restored wallet is renamed into place last: a failure
+   * before that puts the old wallet back. After it, the old one stays until
+   * [open] has opened the restored wallet; see [recover].
    */
   private fun replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) {
     Lease(File(dataDir)).use { lease ->
@@ -262,24 +285,24 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
           throw RgbLibBridgeError("BACKUP_PROFILE_MISMATCH", "The backup belongs to a different wallet")
         val walletDir = File(lease.root, name)
         val previous = File(lease.root, PREVIOUS)
-        if (!previous.mkdir()) throw java.io.IOException("Cannot set the current wallet aside")
-        write(File(previous, PROFILE), current)
-        val aside = File(previous, name)
-        if (walletDir.exists() && !walletDir.renameTo(aside)) {
-          previous.delete()
-          throw java.io.IOException("Cannot set the current wallet aside")
-        }
-        if (!dir.renameTo(walletDir)) {
-          if (aside.exists() && !aside.renameTo(walletDir)) throw java.io.IOException("Cannot put the previous wallet back")
-          previous.deleteRecursively()
-          throw java.io.IOException("Cannot install restored wallet")
-        }
         // The profile keeps the fields the app's parameters are checked
         // against; the cached address is the restored wallet's.
         val merged = JSONObject(current.toString())
         if (profile.isNull("cachedAddress")) merged.remove("cachedAddress")
         else merged.put("cachedAddress", profile.get("cachedAddress"))
-        write(marker, merged)
+        if (!previous.mkdir()) throw java.io.IOException("Cannot set the current wallet aside")
+        try {
+          write(File(previous, PROFILE), current)
+          if (walletDir.exists() && !walletDir.renameTo(File(previous, name)))
+            throw java.io.IOException("Cannot set the current wallet aside")
+          write(marker, merged)
+          // Must stay the last step that can fail.
+          if (!dir.renameTo(walletDir)) throw java.io.IOException("Cannot install restored wallet")
+        } catch (error: Exception) {
+          // If this fails too, the next recover puts the old wallet back.
+          try { rollback(lease) } catch (failed: Exception) { error.addSuppressed(failed) }
+          throw error
+        }
       } finally { File(lease.root, STAGE).deleteRecursively() }
     }
   }
@@ -502,6 +525,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     private const val STAGE=".restore"
     /** The wallet directory a replacing restore set aside; see [recover]. */
     private const val PREVIOUS=".restore-previous"
+    /** Directories to delete. Nothing in it is ever opened or put back; see [discard]. */
+    private const val DISCARDED=".restore-discarded"
     /**
      * The text of `setVssState`, in the wallet directory. rgb-lib's backups
      * include it; [stage] drops it.

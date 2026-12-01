@@ -1697,7 +1697,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             serializeVssState(restoredVssState(client.target, version))
           );
         } catch (error) {
-          // Native put the previous wallet back.
+          // Native put the previous wallet back, or does so when it opens.
           restoreError = error;
         }
         let rolledBack: boolean;

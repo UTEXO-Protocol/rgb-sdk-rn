@@ -3,6 +3,8 @@ package com.utexo.rgblibrn
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -174,16 +176,72 @@ class RgbLibSessionStoreInstrumentationTest {
       // A restored wallet that does not open: the previous one and its state come back.
       store.execute("restoreBackupBytes", replace)
       val walletDir = File(byteRestore["dataDir"] as String, fingerprint)
-      walletDir.walkTopDown().filter { it.isFile && it.name != "rgb-sdk-profile.json" }.forEach { it.writeText("not a database") }
+      fun corruptWallet() = walletDir.walkTopDown()
+        .filter { it.isFile && it.name != "rgb-sdk-profile.json" }.forEach { it.writeText("not a database") }
+      corruptWallet()
       assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
       active = store.execute("openWallet", replaced) as String
       assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
       assertEquals("known-old", vssState())
       call("closeWallet"); active = null
+
+      val storage = walletDir.parentFile!!
+      val previous = File(storage, ".restore-previous")
+      // Opens the wallet, checks that it is the previous one, and closes it.
+      fun checkPrevious() {
+        active = store.execute("openWallet", replaced) as String
+        assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+        assertEquals("known-old", vssState())
+        assertFalse(previous.exists())
+        call("closeWallet"); active = null
+      }
+
+      // The profile cannot be written: the restore itself puts the previous wallet back.
+      val blockedWrite = File(storage, "rgb-sdk-profile.json.tmp")
+      assertTrue(blockedWrite.mkdir())
+      assertThrows(java.io.IOException::class.java) { store.execute("restoreBackupBytes", replace) }
+      assertFalse(previous.exists())
+      assertEquals("known-old", File(walletDir, "rgb-sdk-vss.json").readText())
+      assertTrue(blockedWrite.delete())
+      checkPrevious()
+
+      // Killed after the profile was written, before the restored wallet was installed.
+      store.execute("restoreBackupBytes", replace)
+      assertTrue(walletDir.deleteRecursively())
+      checkPrevious()
+
+      // A directory that cannot be deleted stands in for a kill while deleting:
+      // the wallet must already be out of place, not half deleted in it.
+      val discarded = File(storage, ".restore-discarded")
+      fun blockDeleting() {
+        val blocked = File(walletDir, "blocked")
+        assertTrue(blocked.mkdir() && File(blocked, "file").createNewFile() && blocked.setWritable(false))
+      }
+      fun unblockDeleting() {
+        assertTrue(discarded.exists())
+        discarded.walkTopDown().filter { it.name == "blocked" }.forEach { it.setWritable(true) }
+      }
+      store.execute("restoreBackupBytes", replace)
+      corruptWallet()
+      blockDeleting()
+      assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
+      checkPrevious()
+      unblockDeleting()
+      checkPrevious()
+      assertFalse(discarded.exists())
+
+      // The same for the previous wallet, once the restored one opens.
+      blockDeleting()
       store.execute("restoreBackupBytes", replace)
       active = store.execute("openWallet", replaced) as String
+      assertFalse(previous.exists())
       assertEquals(address, call("getAddress", mapOf("rotate" to false)))
       assertEquals("known-new", vssState())
+      call("closeWallet"); active = null
+      unblockDeleting()
+      active = store.execute("openWallet", replaced) as String
+      assertFalse(discarded.exists())
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
       call("closeWallet"); active = null
       val local = root.resolve("state-restored").path
       store.execute("restoreBackupBytes", replace + mapOf("dataDir" to local, "replaceFingerprint" to null, "vssState" to null))

@@ -1226,6 +1226,14 @@ test('signet_custom uses the VSS server the app sets', () => {
   });
 });
 
+test('VSS uses the dev server by default on every network with a default', () => {
+  for (const network of ['mainnet', 'testnet', 'testnet4', 'signet', 'utexo'])
+    assert.deepEqual(resolveVss({ network, storageDirPath: STORAGE }), {
+      kind: 'derived',
+      serverUrl: 'https://dev.vss-server.mint.utexo.com/vss',
+    });
+});
+
 test('VSS options are checked at construction, without secrets in messages', () => {
   const make = (extra) => () =>
     new RgbLibRn(

@@ -11,8 +11,8 @@ export interface NetworkEndpoints {
 
 /**
  * Default indexer URLs for this SDK, used by both RGB_LN and RGB_L1.
- * Differs from rgb-sdk-core for `mainnet` and `utexo`. The public entry point
- * exports this table, not core's.
+ * Differs from rgb-sdk-core for `mainnet`, `utexo` and `signet`. The public
+ * entry point exports this table, not core's.
  */
 export const DEFAULT_INDEXER_URLS: Readonly<
   Record<DefaultEndpointNetwork, string>
@@ -20,6 +20,7 @@ export const DEFAULT_INDEXER_URLS: Readonly<
   ...CORE_DEFAULT_INDEXER_URLS,
   mainnet: 'ssl://electrs-01.utexo.com:50002',
   utexo: 'https://dev.esplora-01.mint.utexo.com',
+  signet: 'ssl://stage.electrs-signet.mint.utexo.com:60602',
 });
 
 /**
@@ -33,8 +34,16 @@ export const DEFAULT_TRANSPORT_ENDPOINTS: Readonly<
   ...CORE_DEFAULT_TRANSPORT_ENDPOINTS,
   mainnet: 'rpcs://rgb-proxy.utexo.com/json-rpc',
   utexo: 'rpcs://dev.rgb-proxy.utexo.com/json-rpc',
-  signet: 'rpcs://staging.rgb-proxy.utexo.com/json-rpc',
+  signet: 'rpcs://sandbox.rgb-proxy.utexo.com/json-rpc',
 });
+
+/**
+ * Default VSS server, instead of rgb-sdk-core's, which does not resolve. It is
+ * UTEXO's dev server on every network with a default, mainnet included, until
+ * there is a production one.
+ */
+export const DEFAULT_VSS_SERVER_URL =
+  'https://dev.vss-server.mint.utexo.com/vss';
 
 export function getNetworkDefaults(
   network: string

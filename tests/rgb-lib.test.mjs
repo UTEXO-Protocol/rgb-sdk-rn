@@ -2440,8 +2440,12 @@ test('RGB_L1 fills a missing indexer and proxy from the network defaults', () =>
     'rpcs://dev.rgb-proxy.utexo.com/json-rpc'
   );
   assert.equal(
+    DEFAULT_INDEXER_URLS.signet,
+    'ssl://stage.electrs-signet.mint.utexo.com:60602'
+  );
+  assert.equal(
     DEFAULT_TRANSPORT_ENDPOINTS.signet,
-    'rpcs://staging.rgb-proxy.utexo.com/json-rpc'
+    'rpcs://sandbox.rgb-proxy.utexo.com/json-rpc'
   );
   assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'electrum');
   assert.equal(

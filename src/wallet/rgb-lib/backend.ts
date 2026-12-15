@@ -9,9 +9,7 @@ import type {
   OnchainSendRequestModel,
   RefreshTransfersResult,
   SendBtcBeginRequestModel,
-  VssBackupInfo,
 } from '@utexo/rgb-sdk-core';
-import { deriveVssSigningKeyFromMnemonic } from '@utexo/rgb-sdk-core';
 import type { BurnParams, ReceiveParams } from '../types';
 import { getRgbLibBinding, assertRuntime } from './native';
 import type {
@@ -25,11 +23,16 @@ import type { ResolvedRgbLibKeys, RgbLibRnKeys } from './key-provider';
 import type {
   OnchainWalletBackend,
   RgbLibRnBeginEndFlows,
+  RgbLibRnOfflineVssBackupInfo,
+  RgbLibRnVssBackupInfo,
+  RgbLibRnVssBackupOptions,
   WalletIdentity,
+  WalletVss,
 } from '../wallet-api';
 import { asCause, CleanupFailure, WalletBackendError } from '../wallet-errors';
 import { VssBackupClient } from '../vss/client';
 import { vssError } from '../vss/errors';
+import { VssFailure } from '../vss/failure';
 import {
   parseVssState,
   restoredVssState,
@@ -38,9 +41,12 @@ import {
   type VssState,
 } from '../vss/state';
 import {
-  deriveVssBackupPassword,
+  deriveLegacyVssBackupPassword,
+  legacyVssSecrets,
   rnVssStoreId,
   signingKeyBytes,
+  vssSecretsFromMnemonic,
+  type VssSecrets,
 } from '../vss/keys';
 import {
   ValidationError,
@@ -273,8 +279,6 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
    */
   private readonly vssQueue = new SerialExecutor();
   private readonly vssConfig: VssSetting;
-  /** The error of this session's last failed backupToVss(). */
-  private lastVssError: string | null = null;
   private readonly params: Readonly<RgbLibRnOptions>;
   /** The constructor's connection settings, owned and validated; read on every connect. */
   private readonly configuredOnline?: Readonly<RgbLibRnUnlockParams>;
@@ -1372,6 +1376,33 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
     );
   }
 
+  /**
+   * rgb-lib's backup() clears its backup-required flag, which does not tell a
+   * file backup from a VSS upload: changes the VSS server has not got yet are
+   * recorded as a due upload (a new revision) first. Inside the wallet queue.
+   */
+  private async markVssDue(
+    native: Spec,
+    handle: string,
+    operation: string
+  ): Promise<void> {
+    const { required, state, stored } = await this.readBackupState(
+      native,
+      handle,
+      operation
+    );
+    // A wallet that never used VSS, with VSS off, gets no state file.
+    if (!required || (this.vssConfig.kind === 'off' && !stored)) return;
+    await native.setVssState(
+      handle,
+      serializeVssState({
+        ...state,
+        pending: true,
+        revision: state.revision + 1,
+      })
+    );
+  }
+
   /** One backup to a file; each public name reports its own operation. */
   private backupToFile(
     operation: string,
@@ -1397,6 +1428,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             'RGB_L1'
           );
         }
+        await this.markVssDue(native, handle, operation);
         await native.backup(handle, path, owned.password);
         return { message: 'Backup created successfully', backupPath: path };
       }
@@ -1423,6 +1455,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
                 'RGB_L1'
               );
             }
+            await this.markVssDue(native, handle, 'exportBackup');
             return decodeNativeBase64(
               await native.exportBackup(handle, owned.password),
               'backup'
@@ -1491,17 +1524,47 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
     return this.fingerprint;
   }
 
+  /**
+   * The secrets of the backups this wallet makes (`current`), and those of
+   * the backups made up to 1.0.0-beta.45 (`legacy`), which a restore and the
+   * first upload still look for. The derived identity comes from the seed of
+   * the mnemonic; an explicit `vss` option sets the signing key, and its
+   * archive password stays the one derived from the mnemonic text (as up to
+   * 1.0.0-beta.45), so such a backup does not restore from the seed alone.
+   * `mnemonic` is undefined only for `getVssBackupInfo()` with an explicit
+   * key, which needs no password.
+   */
+  private vssSecrets(
+    setting: Exclude<VssSetting, { kind: 'off' }>,
+    mnemonic: string | undefined
+  ): { current: VssSecrets; legacy?: VssSecrets } {
+    if (setting.kind === 'explicit')
+      return {
+        current: {
+          signingKey: signingKeyBytes(setting.config.signingKey),
+          password:
+            mnemonic === undefined
+              ? ''
+              : deriveLegacyVssBackupPassword(mnemonic),
+        },
+      };
+    return {
+      current: vssSecretsFromMnemonic(mnemonic!),
+      legacy: legacyVssSecrets(mnemonic!),
+    };
+  }
+
   private vssClient(
     setting: Exclude<VssSetting, { kind: 'off' }>,
     fingerprint: string,
-    mnemonic: string | undefined
+    signingKey: Uint8Array
   ): VssBackupClient {
     const explicit = setting.kind === 'explicit' ? setting.config : undefined;
-    const signingKey =
-      explicit?.signingKey ?? deriveVssSigningKeyFromMnemonic(mnemonic!);
     return new VssBackupClient({
       serverUrl:
         explicit?.serverUrl ?? (setting as { serverUrl: string }).serverUrl,
+      // The server keeps data apart by signing key: the store id is the same
+      // for the seed key and the legacy one.
       storeId:
         explicit?.storeId ??
         rnVssStoreId(
@@ -1509,18 +1572,32 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           this.params.network,
           this.params.witnessVersion ?? 'taproot'
         ),
-      signingKey: signingKeyBytes(signingKey),
+      signingKey,
       fingerprint,
       network: this.params.network,
     });
   }
 
-  /** Inside the wallet queue. */
+  /** The clients of the current and the legacy identity. */
+  private vssClients(
+    setting: Exclude<VssSetting, { kind: 'off' }>,
+    fingerprint: string,
+    secrets: { current: VssSecrets; legacy?: VssSecrets }
+  ): { current: VssBackupClient; legacy?: VssBackupClient } {
+    return {
+      current: this.vssClient(setting, fingerprint, secrets.current.signingKey),
+      legacy:
+        secrets.legacy &&
+        this.vssClient(setting, fingerprint, secrets.legacy.signingKey),
+    };
+  }
+
+  /** Inside the wallet queue. `stored`: the wallet has a VSS state file. */
   private async readBackupState(
     native: Spec,
     handle: string,
     operation: string
-  ): Promise<{ required: boolean; state: VssState }> {
+  ): Promise<{ required: boolean; state: VssState; stored: boolean }> {
     const info = await native.backupInfo(handle);
     if (
       info === null ||
@@ -1534,7 +1611,11 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         operation,
         'RGB_L1'
       );
-    return { required: info.required, state: parseVssState(info.vssState) };
+    return {
+      required: info.required,
+      state: parseVssState(info.vssState),
+      stored: info.vssState !== null,
+    };
   }
 
   /** restoreFromVss() replaces the state of a wallet that has not connected. */
@@ -1548,16 +1629,65 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
       );
   }
 
-  private backupToVss(): Promise<number> {
+  /**
+   * Holds the first upload under the seed key while the server has a legacy
+   * backup this wallet has not uploaded or restored: that upload would make
+   * restores take the new backup and hide the old one. A legacy backup this
+   * wallet knows (it made the last one, or restored it) does not hold it.
+   */
+  private async checkLegacyBackup(
+    legacy: VssBackupClient,
+    state: VssState
+  ): Promise<void> {
+    const stored = await legacy.read();
+    if (!stored) return;
+    const entry = state.targets[legacy.target];
+    if (stored.version === entry?.version) return;
+    if (stored.id !== undefined && entry?.attempts.includes(stored.id)) return;
+    throw new VssFailure(
+      'conflict',
+      'The VSS server has a backup made with the earlier mnemonic-derived key that this wallet has not restored; restore it with restoreFromVss() first'
+    );
+  }
+
+  private backupToVss(options?: unknown): Promise<number> {
     const operation = 'backupToVss';
+    let replaceVersion: number | undefined;
+    try {
+      const owned: unknown = options === undefined ? {} : snapshot(options);
+      if (owned === null || typeof owned !== 'object')
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'backupToVss options must be an object',
+          operation,
+          'RGB_L1'
+        );
+      const value = (owned as { replaceVersion?: unknown }).replaceVersion;
+      if (
+        value !== undefined &&
+        (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+      )
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'replaceVersion must be a positive integer: serverVersion from getVssBackupInfo()',
+          operation,
+          'RGB_L1'
+        );
+      replaceVersion = value;
+    } catch (error) {
+      return Promise.reject(toArgumentError(error, operation));
+    }
     return this.vssOperation(operation, async () => {
       const setting = this.vssSetting(operation);
-      const mnemonic = await this.vssMnemonic(operation);
-      const password = deriveVssBackupPassword(mnemonic);
-      // Native work in the wallet queue; the upload after it, outside.
-      // rgb-lib's backup() marks the wallet as backed up, so the pending
-      // upload is recorded on disk first: an upload that fails, or that the
-      // app is killed in, still reads as a backup due after a restart.
+      const secrets = this.vssSecrets(
+        setting,
+        await this.vssMnemonic(operation)
+      );
+      // Native work in the wallet queue; the network calls after it, outside.
+      // rgb-lib's backup() marks the wallet as backed up, so the due upload
+      // is recorded on disk first (a new revision): an upload that fails, or
+      // that the app is killed in, still reads as a backup due after a
+      // restart.
       const started = await this.execute(
         operation,
         false,
@@ -1568,22 +1698,27 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             handle,
             operation
           );
-          const pending = { ...state, pending: true };
-          await native.setVssState(handle, serializeVssState(pending));
+          const due: VssState = {
+            ...state,
+            pending: true,
+            revision: state.revision + 1,
+          };
+          await native.setVssState(handle, serializeVssState(due));
           return {
             archive: decodeNativeBase64(
-              await native.exportBackup(handle, password),
+              await native.exportBackup(handle, secrets.current.password),
               'backup'
             ),
             fingerprint,
             handle,
-            state: pending,
+            state: due,
           };
         }
       );
       // Only in the session the archive came from: after a reopen, the
-      // directory may hold another state of the wallet.
-      const save = (state: VssState) =>
+      // directory may hold another state of the wallet. A change marked
+      // while the upload runs (a file backup's mark) keeps the backup due.
+      const save = (next: VssState, done: boolean) =>
         this.execute(operation, false, async (native, handle) => {
           if (handle !== started.handle)
             throw new WalletBackendError(
@@ -1592,26 +1727,72 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
               operation,
               'RGB_L1'
             );
-          await native.setVssState(handle, serializeVssState(state));
+          const { state: current } = await this.readBackupState(
+            native,
+            handle,
+            operation
+          );
+          await native.setVssState(
+            handle,
+            serializeVssState({
+              ...next,
+              revision: current.revision,
+              pending:
+                next.pending || current.revision !== started.state.revision,
+              lastError: done ? null : current.lastError,
+            })
+          );
         });
+      const clients = this.vssClients(setting, started.fingerprint, secrets);
+      let state = started.state;
       let uploaded: { version: number; state: VssState };
       try {
+        if (replaceVersion !== undefined) {
+          // The user's decision: this wallet's state replaces that server
+          // version, which it lost track of.
+          state = {
+            ...state,
+            targets: {
+              ...state.targets,
+              [clients.current.target]: {
+                version: replaceVersion,
+                attempts: [],
+              },
+            },
+          };
+        } else if (
+          clients.legacy &&
+          state.targets[clients.current.target]?.version === undefined
+        ) {
+          await this.checkLegacyBackup(clients.legacy, state);
+        }
         uploaded = await uploadBackup(
-          this.vssClient(setting, started.fingerprint, mnemonic),
+          clients.current,
           started.archive,
-          started.state,
-          save
+          state,
+          (next) => save(next, false)
         );
       } catch (error) {
-        this.lastVssError =
-          error instanceof Error ? error.message : String(error);
+        // Kept in the state, across restarts, until an upload succeeds.
+        const message = error instanceof Error ? error.message : String(error);
+        await this.execute(operation, false, async (native, handle) => {
+          if (handle !== started.handle) return;
+          const { state: current } = await this.readBackupState(
+            native,
+            handle,
+            operation
+          );
+          await native.setVssState(
+            handle,
+            serializeVssState({ ...current, lastError: message })
+          );
+        }).catch(() => undefined);
         throw error;
       }
-      this.lastVssError = null;
       // The upload is done. If this is not saved (the wallet closed
       // meanwhile), a backup reads as due, and the next upload recognizes
       // this one as its own.
-      await save(uploaded.state).catch(() => undefined);
+      await save(uploaded.state, true).catch(() => undefined);
       return uploaded.version;
     });
   }
@@ -1649,7 +1830,10 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
       );
     return this.vssOperation(operation, async () => {
       const setting = this.vssSetting(operation);
-      const mnemonic = await this.vssMnemonic(operation);
+      const secrets = this.vssSecrets(
+        setting,
+        await this.vssMnemonic(operation)
+      );
       this.assertNotConnected(operation);
       // Checked before the download, and again before the state is replaced.
       const { fingerprint, hasData } = await this.execute(
@@ -1661,10 +1845,27 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         })
       );
       if (hasData) throw refuseLocalData();
-      const client = this.vssClient(setting, fingerprint, mnemonic);
-      const { archive, version } = await client.download();
+      const clients = this.vssClients(setting, fingerprint, secrets);
+      // The seed-key backup first; without one, a legacy backup.
+      let client = clients.current;
+      let password = secrets.current.password;
+      let downloaded: { archive: Uint8Array; version: number };
+      try {
+        downloaded = await client.download();
+      } catch (error) {
+        if (
+          !clients.legacy ||
+          !secrets.legacy ||
+          !(error instanceof VssFailure) ||
+          error.kind !== 'notFound'
+        )
+          throw error;
+        client = clients.legacy;
+        password = secrets.legacy.password;
+        downloaded = await client.download();
+      }
+      const { archive, version } = downloaded;
       const backup = encodeBase64(archive);
-      const password = deriveVssBackupPassword(mnemonic);
       await this.queue.run(async () => {
         if (this.sessionFailed) throw this.failedSessionError(operation);
         const native = this.native;
@@ -1677,8 +1878,10 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             'RGB_L1'
           );
         this.assertNotConnected(operation);
-        if (!overwrite && (await hasLocalData(native, handle)))
-          throw refuseLocalData();
+        // A wallet with data is kept aside by native, not deleted; the empty
+        // one init() made on a new device is not worth keeping.
+        const keepReplaced = await hasLocalData(native, handle);
+        if (!overwrite && keepReplaced) throw refuseLocalData();
         // Native restores into the wallet directory: the session must be closed.
         await closeHandle(native, handle);
         this.handle = undefined;
@@ -1688,13 +1891,16 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         this.fingerprint = undefined;
         let restoreError: unknown;
         try {
+          // With `keepReplaced`, native keeps the replaced wallet as
+          // `<fp>.vss-replaced-<time>` once the restored one opens.
           await native.restoreBackupBytes(
             backup,
             password,
             this.params.storageDirPath,
             fingerprint,
             // Installed with the wallet: it is the server copy at `version`.
-            serializeVssState(restoredVssState(client.target, version))
+            serializeVssState(restoredVssState(client.target, version)),
+            keepReplaced
           );
         } catch (error) {
           // Native put the previous wallet back, or does so when it opens.
@@ -1722,19 +1928,44 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             operation,
             'RGB_L1'
           );
-        this.lastVssError = null;
       });
     });
   }
 
-  private getVssBackupInfo(): Promise<VssBackupInfo> {
+  private getVssBackupInfo(
+    options?: unknown
+  ): Promise<RgbLibRnVssBackupInfo | RgbLibRnOfflineVssBackupInfo> {
     const operation = 'getVssBackupInfo';
+    let offline: boolean;
+    try {
+      const owned: unknown = options === undefined ? {} : snapshot(options);
+      if (owned === null || typeof owned !== 'object')
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'getVssBackupInfo options must be an object',
+          operation,
+          'RGB_L1'
+        );
+      const value = (owned as { offline?: unknown }).offline;
+      if (value !== undefined && typeof value !== 'boolean')
+        throw new WalletBackendError(
+          'INVALID_PARAMS',
+          'offline must be a boolean',
+          operation,
+          'RGB_L1'
+        );
+      offline = value === true;
+    } catch (error) {
+      return Promise.reject(toArgumentError(error, operation));
+    }
     return this.vssOperation(operation, async () => {
       const setting = this.vssSetting(operation);
-      const mnemonic =
+      const secrets = this.vssSecrets(
+        setting,
         setting.kind === 'explicit'
           ? undefined
-          : await this.vssMnemonic(operation);
+          : await this.vssMnemonic(operation)
+      );
       const { info, fingerprint } = await this.execute(
         operation,
         false,
@@ -1743,25 +1974,52 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           fingerprint: this.openFingerprint(operation),
         })
       );
-      const version = await this.vssClient(
-        setting,
-        fingerprint,
-        mnemonic
-      ).version();
+      const clients = this.vssClients(setting, fingerprint, secrets);
+      const { state } = info;
+      const knownVersion =
+        state.targets[clients.current.target]?.version ?? null;
+      // Due if no upload is known, one is pending (also one a file backup
+      // took over), or the wallet changed since its last backup.
+      const local = {
+        knownVersion,
+        backupRequired: info.required || state.pending || knownVersion === null,
+        lastBackupError: state.lastError,
+      };
+      if (offline) return { backupExists: null, serverVersion: null, ...local };
+      const serverVersion = (await clients.current.version()) ?? null;
+      if (serverVersion === null && clients.legacy) {
+        const legacyVersion = await clients.legacy.version();
+        if (legacyVersion !== undefined)
+          return {
+            backupExists: true,
+            serverVersion: legacyVersion,
+            knownVersion: state.targets[clients.legacy.target]?.version ?? null,
+            // No backup under the seed key yet.
+            backupRequired: true,
+            lastBackupError: state.lastError,
+            legacyBackup: true,
+          };
+      }
       return {
-        backupExists: version !== undefined,
-        serverVersion: version ?? null,
-        backupRequired: info.required || info.state.pending,
-        lastBackupError: this.lastVssError,
+        backupExists: serverVersion !== null,
+        serverVersion,
+        ...local,
+        // Also due if the server holds no copy, or not the one this wallet
+        // uploaded or restored.
+        backupRequired: local.backupRequired || serverVersion !== knownVersion,
+        legacyBackup: false,
       };
     });
   }
 
   readonly vss: OnchainWalletBackend<RgbLibRnUnlockParams>['vss'] =
     this.guarded({
-      backupToVss: () => this.backupToVss(),
-      restoreFromVss: (options) => this.restoreFromVss(options),
-      getVssBackupInfo: () => this.getVssBackupInfo(),
+      backupToVss: (options?: RgbLibRnVssBackupOptions) =>
+        this.backupToVss(options),
+      restoreFromVss: (options?: { overwrite?: boolean }) =>
+        this.restoreFromVss(options),
+      getVssBackupInfo: ((options?: { offline?: boolean }) =>
+        this.getVssBackupInfo(options)) as WalletVss['getVssBackupInfo'],
     });
 
   readonly maintenance: OnchainWalletBackend<RgbLibRnUnlockParams>['maintenance'] =

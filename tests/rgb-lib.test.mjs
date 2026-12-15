@@ -158,6 +158,9 @@ function fixture(overrides = {}) {
       calls.push(['exportBackup', ...args]);
       return 'AAEC/w==';
     },
+    async backupInfo() {
+      return { required: false, vssState: null };
+    },
     async restoreBackup(...args) {
       calls.push(['restore', ...args]);
     },

@@ -434,17 +434,20 @@ export interface Spec extends TurboModule {
    * closed wallet with that fingerprint: it is moved aside and the backup (of
    * the same wallet) is restored in its place. A failed restore puts the old
    * wallet back. The old wallet is kept until the next `openWallet`: when the
-   * restored wallet opens, the old one is deleted; when it does not, the old
-   * one is put back and `openWallet` rejects with `RESTORE_ROLLED_BACK`.
-   * `vssState` (see `setVssState`) is installed together with the restored
-   * wallet; with null it has none.
+   * restored wallet opens, the old one is deleted, or with `keepReplaced`
+   * renamed to `<fingerprint>.vss-replaced-<time>` in `dataDir`; when it does
+   * not, the old one is put back and `openWallet` rejects with
+   * `RESTORE_ROLLED_BACK`. `vssState` (see `setVssState`) is installed
+   * together with the restored wallet; with null it has none.
+   * `keepReplaced` is ignored without `replaceFingerprint`.
    */
   restoreBackupBytes(
     backupBase64: string,
     password: string,
     dataDir: string,
     replaceFingerprint: string | null,
-    vssState: string | null
+    vssState: string | null,
+    keepReplaced: boolean
   ): Promise<void>;
 }
 

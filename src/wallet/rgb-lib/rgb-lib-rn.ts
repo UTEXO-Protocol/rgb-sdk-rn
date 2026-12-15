@@ -2,6 +2,9 @@ import type {
   OnchainWalletApi,
   OnchainWalletBackend,
   RgbLibRnBeginEndFlows,
+  RgbLibRnOfflineVssBackupInfo,
+  RgbLibRnVssBackupInfo,
+  RgbLibRnVssBackupOptions,
   WalletBitcoin,
   WalletRgb,
   WalletHistory,
@@ -272,9 +275,12 @@ export class RgbLibRn
    * Uploads the wallet state to the VSS server now and returns the new
    * server version. Rejects with `VSS_VERSION_CONFLICT` when the server has
    * a version this wallet did not upload or restore; retrying does not help.
+   * Then decide which state to keep: another install's, with
+   * `restoreFromVss({ overwrite: true })`, or this one's, with
+   * `backupToVss({ replaceVersion: serverVersion })`.
    */
-  backupToVss() {
-    return this.ports.vss.backupToVss();
+  backupToVss(options?: RgbLibRnVssBackupOptions) {
+    return this.ports.vss.backupToVss(options);
   }
   /**
    * Replaces the local wallet state with the VSS backup. Only after `init()`
@@ -284,9 +290,20 @@ export class RgbLibRn
   restoreFromVss(options?: { overwrite?: boolean }) {
     return this.ports.vss.restoreFromVss(options);
   }
-  /** Whether the server holds a backup, its version, and whether one is due. */
-  getVssBackupInfo() {
-    return this.ports.vss.getVssBackupInfo();
+  /**
+   * Whether the server holds a backup, its version, the version this wallet
+   * knows, and whether an upload is due. `{ offline: true }` answers from the
+   * local state only, without a server call.
+   */
+  getVssBackupInfo(): Promise<RgbLibRnVssBackupInfo>;
+  getVssBackupInfo(options: {
+    offline: true;
+  }): Promise<RgbLibRnOfflineVssBackupInfo>;
+  getVssBackupInfo(options?: {
+    offline?: boolean;
+  }): Promise<RgbLibRnVssBackupInfo | RgbLibRnOfflineVssBackupInfo>;
+  getVssBackupInfo(options?: { offline?: boolean }) {
+    return this.ports.vss.getVssBackupInfo(options);
   }
   getBfaCapabilities() {
     return this.ports.bfa.getBfaCapabilities();

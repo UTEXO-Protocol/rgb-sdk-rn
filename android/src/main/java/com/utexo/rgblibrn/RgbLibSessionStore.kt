@@ -32,7 +32,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     init {
       if (!input.isAbsolute) throw RgbLibBridgeError("INVALID_CONFIG", "Storage path must be absolute")
       if (!root.exists() && !root.mkdirs()) throw java.io.IOException("Cannot create wallet directory")
-      if (!File(root, PROFILE).exists() && root.listFiles().orEmpty().any { it.name != LOCK })
+      if (!File(root, PROFILE).exists() && root.listFiles().orEmpty().any { !ignorable(it.name) })
         throw RgbLibBridgeError("WALLET_STORAGE_NOT_EMPTY", "Use a separate empty wallet directory")
       file = RandomAccessFile(File(root, LOCK), "rw")
       try {
@@ -144,7 +144,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       if (expected.keys().asSequence().any { profile.opt(it)?.toString() != expected.get(it).toString() })
         throw RgbLibBridgeError("WALLET_PROFILE_MISMATCH", "Storage belongs to a different wallet profile")
       if (!marker.exists()) {
-        if (lease.root.listFiles().orEmpty().any { it.name != LOCK })
+        if (lease.root.listFiles().orEmpty().any { !ignorable(it.name) })
           throw RgbLibBridgeError("WALLET_STORAGE_NOT_EMPTY", "Use a separate empty wallet directory")
         write(marker, expected)
         created = true
@@ -160,8 +160,14 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         rollback(lease)
         throw RgbLibBridgeError("RESTORE_ROLLED_BACK", "The restored wallet does not open; the previous wallet was put back")
       }
-      // The restored wallet opens: the previous one can go.
-      if (pending) discard(lease, File(lease.root, PREVIOUS))
+      // The restored wallet opens: the previous one can go, or, when the
+      // restore asked for it, is kept aside for the app. If keeping it fails,
+      // the next open tries again; see [keepReplaced].
+      if (pending) {
+        val previous = File(lease.root, PREVIOUS)
+        if (File(previous, KEEP).exists()) try { keepReplaced(lease) } catch (_: Exception) {}
+        else discard(lease, previous)
+      }
       val session = Session(wallet, lease, profile, p.getBoolean("reuseAddresses"))
       save(session)
       val handle = UUID.randomUUID().toString()
@@ -171,7 +177,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       wallet?.close()
       // The directory was empty before this call: return it to that state, or
       // the profile written above would bind it to keys rgb-lib rejected.
-      if (created) lease.root.listFiles().orEmpty().filter { it.name != LOCK }.forEach { it.deleteRecursively() }
+      if (created) lease.root.listFiles().orEmpty().filter { !ignorable(it.name) }.forEach { it.deleteRecursively() }
       lease.close()
       throw error
     }
@@ -194,6 +200,28 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     if (aside.isNotEmpty() && aside.all { File(lease.root, it.name).exists() }) return true
     rollback(lease)
     return false
+  }
+  /**
+   * Keeps the wallet a replacing restore set aside, once the restored wallet
+   * has opened: renamed to `<fingerprint>.vss-replaced-<time>` next to the
+   * wallet directory, for the app to check and delete. It may hold state the
+   * backup does not (newer transfers). The aside profile goes first, so a
+   * [recover] after a kill here never puts it over the restored wallet's;
+   * with the profile gone and the wallet still aside, [recover] reads a
+   * complete restore and the next [open] comes back here.
+   */
+  private fun keepReplaced(lease: Lease) {
+    val previous = File(lease.root, PREVIOUS)
+    val profile = File(previous, PROFILE)
+    if (profile.exists() && !profile.delete()) throw java.io.IOException("Cannot keep the replaced wallet")
+    val time = System.currentTimeMillis()
+    for (old in asideWallets(previous)) {
+      var kept = File(lease.root, "${old.name}$REPLACED$time")
+      var n = 1
+      while (kept.exists()) kept = File(lease.root, "${old.name}$REPLACED$time-${n++}")
+      if (!old.renameTo(kept)) throw java.io.IOException("Cannot keep the replaced wallet")
+    }
+    discard(lease, previous)
   }
   /** An unreadable directory must not look like an empty one: that would discard the wallet in it. */
   private fun asideWallets(previous: File): List<File> =
@@ -252,7 +280,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
   }
   private fun restore(backupPath: String, password: String, dataDir: String, vssState: String? = null) {
     Lease(File(dataDir)).use { lease ->
-      if (lease.root.listFiles().orEmpty().any { it.name != LOCK })
+      if (lease.root.listFiles().orEmpty().any { !ignorable(it.name) })
         throw RgbLibBridgeError("WALLET_STORAGE_NOT_EMPTY", "Restore requires an empty directory")
       try {
         val (dir, profile) = stage(lease, backupPath, password, vssState)
@@ -269,7 +297,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
    * before that puts the old wallet back. After it, the old one stays until
    * [open] has opened the restored wallet; see [recover].
    */
-  private fun replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) {
+  private fun replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?, keep: Boolean) {
     Lease(File(dataDir)).use { lease ->
       // A restore that was never opened is dropped for the previous wallet.
       if (recover(lease)) rollback(lease)
@@ -293,6 +321,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         if (!previous.mkdir()) throw java.io.IOException("Cannot set the current wallet aside")
         try {
           write(File(previous, PROFILE), current)
+          // Read by [open]: keep the replaced wallet instead of deleting it.
+          if (keep) write(File(previous, KEEP), "")
           if (walletDir.exists() && !walletDir.renameTo(File(previous, name)))
             throw java.io.IOException("Cannot set the current wallet aside")
           write(marker, merged)
@@ -318,7 +348,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       val replace = optional(p, "replaceFingerprint")
       val vssState = optional(p, "vssState")
       if (replace == null) restore(file.path, p.getString("password"), p.getString("dataDir"), vssState)
-      else replaceWallet(file.path, p.getString("password"), p.getString("dataDir"), replace, vssState)
+      else replaceWallet(file.path, p.getString("password"), p.getString("dataDir"), replace, vssState, p.optBoolean("keepReplaced", false))
     } finally {
       dir.deleteRecursively()
     }
@@ -390,7 +420,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 10,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 11,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }
@@ -527,6 +557,16 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     private const val PREVIOUS=".restore-previous"
     /** Directories to delete. Nothing in it is ever opened or put back; see [discard]. */
     private const val DISCARDED=".restore-discarded"
+    /** Suffix of a wallet a replacing restore replaced; see [keepReplaced]. */
+    private const val REPLACED=".vss-replaced-"
+    /** In [PREVIOUS]: the restore asked to keep the replaced wallet. */
+    private const val KEEP="keep-replaced"
+    private val KEPT_WALLET = Regex("[0-9a-fA-F]{8}\\.vss-replaced-[0-9]+(-[0-9]+)?")
+    /**
+     * Entries an empty wallet directory may hold: the lock, and the wallets
+     * [keepReplaced] kept, which the app deletes when it wants.
+     */
+    private fun ignorable(name: String) = name == LOCK || KEPT_WALLET.matches(name)
     /**
      * The text of `setVssState`, in the wallet directory. rgb-lib's backups
      * include it; [stage] drops it.

@@ -111,18 +111,71 @@ export interface WalletBackup {
     password: string;
   }): Promise<WalletBackupResponse>;
 }
+/**
+ * `getVssBackupInfo()` of this engine: core's `VssBackupInfo` with every
+ * field present, and what this wallet knows.
+ */
+export interface RgbLibRnVssBackupInfo extends VssBackupInfo {
+  /** Version of the server copy; null when there is none. */
+  serverVersion: number | null;
+  /**
+   * The server version this wallet last uploaded or restored; null if it
+   * knows none. An upload conflicts unless it equals `serverVersion`.
+   */
+  knownVersion: number | null;
+  /**
+   * True when the backup is due: the wallet changed since its last upload
+   * (a file backup does not count), an upload failed or is unfinished, the
+   * server has no copy, or holds one this wallet did not upload or restore.
+   */
+  backupRequired: boolean;
+  /** Error of the last failed upload, kept across restarts; null after a success. */
+  lastBackupError: string | null;
+  /**
+   * The server has no backup under the seed-derived key, only one made up to
+   * 1.0.0-beta.45 with the key derived from the mnemonic text. `serverVersion`
+   * and `knownVersion` are then that backup's. `restoreFromVss()` restores
+   * it; `backupToVss()` makes the first seed-key backup only if this wallet
+   * uploaded or restored that version (`knownVersion === serverVersion`).
+   */
+  legacyBackup: boolean;
+}
+/** `getVssBackupInfo({ offline: true })`: the local part only, no server call. */
+export interface RgbLibRnOfflineVssBackupInfo {
+  backupExists: null;
+  serverVersion: null;
+  knownVersion: number | null;
+  /** As `RgbLibRnVssBackupInfo.backupRequired`, without the server checks. */
+  backupRequired: boolean;
+  lastBackupError: string | null;
+}
+export interface RgbLibRnVssBackupOptions {
+  /**
+   * The server version to replace: `serverVersion` from `getVssBackupInfo()`.
+   * Only after a `VSS_VERSION_CONFLICT`, as the user's decision that this
+   * wallet's state is the one to keep; never as an automatic retry. The
+   * upload still conflicts if the server holds another version.
+   */
+  replaceVersion?: number;
+}
 /** Backup to a VSS server (core's VssBackupApi, VssRestoreApi, VssBackupInfoApi). */
 export interface WalletVss {
   /** Uploads the wallet state now; returns the new server version. */
-  backupToVss(): Promise<number>;
+  backupToVss(options?: RgbLibRnVssBackupOptions): Promise<number>;
   /**
    * Replaces the local wallet state with the server copy. Only after
    * `init()` and before the wallet connects; on a wallet with local data
    * only with `overwrite: true`.
    */
   restoreFromVss(options?: { overwrite?: boolean }): Promise<void>;
-  /** What the server holds for this wallet. */
-  getVssBackupInfo(): Promise<VssBackupInfo>;
+  /** What the server holds for this wallet, and whether an upload is due. */
+  getVssBackupInfo(): Promise<RgbLibRnVssBackupInfo>;
+  getVssBackupInfo(options: {
+    offline: true;
+  }): Promise<RgbLibRnOfflineVssBackupInfo>;
+  getVssBackupInfo(options?: {
+    offline?: boolean;
+  }): Promise<RgbLibRnVssBackupInfo | RgbLibRnOfflineVssBackupInfo>;
 }
 export interface WalletBfa {
   getBfaCapabilities(): Promise<BfaCapabilities>;

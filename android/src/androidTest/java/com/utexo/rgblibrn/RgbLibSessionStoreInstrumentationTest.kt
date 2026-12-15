@@ -231,6 +231,7 @@ class RgbLibSessionStoreInstrumentationTest {
       assertFalse(discarded.exists())
 
       // The same for the previous wallet, once the restored one opens.
+      fun keptWallets() = storage.listFiles().orEmpty().filter { it.name.startsWith("$fingerprint.vss-replaced-") }
       blockDeleting()
       store.execute("restoreBackupBytes", replace)
       active = store.execute("openWallet", replaced) as String
@@ -243,6 +244,36 @@ class RgbLibSessionStoreInstrumentationTest {
       assertFalse(discarded.exists())
       assertEquals(address, call("getAddress", mapOf("rotate" to false)))
       call("closeWallet"); active = null
+      assertTrue(keptWallets().isEmpty())
+
+      // With keepReplaced, the replaced wallet is kept next to the restored one.
+      store.execute("restoreBackupBytes", replace + ("keepReplaced" to true))
+      active = store.execute("openWallet", replaced) as String
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      call("closeWallet"); active = null
+      assertFalse(previous.exists())
+      assertFalse(discarded.exists())
+      assertEquals(1, keptWallets().size)
+      val kept = keptWallets()[0]
+      assertEquals("known-new", File(kept, "rgb-sdk-vss.json").readText())
+      // Killed while keeping it, after its profile copy went: open finishes it.
+      store.execute("restoreBackupBytes", replace + ("keepReplaced" to true))
+      assertTrue(File(previous, "rgb-sdk-profile.json").delete())
+      active = store.execute("openWallet", replaced) as String
+      assertFalse(previous.exists())
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      call("closeWallet"); active = null
+      assertEquals(2, keptWallets().size)
+
+      // A kept wallet does not make a directory non-empty for a restore.
+      val keptOnly = root.resolve("kept-only")
+      assertTrue(keptOnly.mkdirs())
+      kept.copyRecursively(File(keptOnly, kept.name))
+      store.execute("restoreBackupBytes", replace + mapOf("dataDir" to keptOnly.path, "replaceFingerprint" to null, "vssState" to null))
+      active = store.execute("openWallet", params + ("dataDir" to keptOnly.path)) as String
+      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      call("closeWallet"); active = null
+      assertTrue(File(keptOnly, kept.name).exists())
       val local = root.resolve("state-restored").path
       store.execute("restoreBackupBytes", replace + mapOf("dataDir" to local, "replaceFingerprint" to null, "vssState" to null))
       active = store.execute("openWallet", params + ("dataDir" to local)) as String

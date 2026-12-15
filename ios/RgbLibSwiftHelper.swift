@@ -101,6 +101,16 @@ private let rgbStageName = ".restore"
 private let rgbPreviousName = ".restore-previous"
 /// Directories to delete. Nothing in it is ever opened or put back; see `discard`.
 private let rgbDiscardedName = ".restore-discarded"
+/// Suffix of a wallet a replacing restore replaced; see `keepReplaced`.
+private let rgbReplacedSuffix = ".vss-replaced-"
+/// In `rgbPreviousName`: the restore asked to keep the replaced wallet.
+private let rgbKeepName = "keep-replaced"
+/// Entries an empty wallet directory may hold: the lock, and the wallets
+/// `keepReplaced` kept, which the app deletes when it wants.
+private func rgbIgnorable(_ name: String) -> Bool {
+  name == rgbLockName ||
+    name.range(of: "^[0-9a-fA-F]{8}\\.vss-replaced-[0-9]+(-[0-9]+)?$", options: .regularExpression) != nil
+}
 /// The text of `setVssState`, in the wallet directory. rgb-lib's backups
 /// include it; `stage` drops it.
 private let rgbVssStateName = "rgb-sdk-vss.json"
@@ -113,7 +123,7 @@ private final class RgbLibLease {
     let fm = FileManager.default
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
     if try !fm.fileExists(atPath: root.appendingPathComponent(rgbProfileName).path) &&
-       fm.contentsOfDirectory(atPath: root.path).contains(where: { $0 != rgbLockName }) {
+       fm.contentsOfDirectory(atPath: root.path).contains(where: { !rgbIgnorable($0) }) {
       throw RgbBridgeFailure(code: "WALLET_STORAGE_NOT_EMPTY", message: "Use a separate empty wallet directory")
     }
     descriptor = Darwin.open(root.appendingPathComponent(rgbLockName).path, O_CREAT | O_RDWR, 0o600)
@@ -220,7 +230,7 @@ public final class RgbLibSwiftHelper: NSObject {
       }
       profile = stored
     } else {
-      guard try FileManager.default.contentsOfDirectory(atPath: lease.root.path).allSatisfy({ $0 == rgbLockName }) else {
+      guard try FileManager.default.contentsOfDirectory(atPath: lease.root.path).allSatisfy(rgbIgnorable) else {
         throw RgbBridgeFailure(code: "WALLET_STORAGE_NOT_EMPTY", message: "Use a separate empty wallet directory")
       }
       try JSONSerialization.data(withJSONObject: expected).write(to: marker, options: .atomic)
@@ -240,8 +250,17 @@ public final class RgbLibSwiftHelper: NSObject {
         try rollback(lease)
         throw RgbBridgeFailure(code: "RESTORE_ROLLED_BACK", message: "The restored wallet does not open; the previous wallet was put back")
       }
-      // The restored wallet opens: the previous one can go.
-      if pending { try discard(lease, lease.root.appendingPathComponent(rgbPreviousName)) }
+      // The restored wallet opens: the previous one can go, or, when the
+      // restore asked for it, is kept aside for the app. If keeping it fails,
+      // the next open tries again; see `keepReplaced`.
+      if pending {
+        let previous = lease.root.appendingPathComponent(rgbPreviousName)
+        if FileManager.default.fileExists(atPath: previous.appendingPathComponent(rgbKeepName).path) {
+          try? keepReplaced(lease)
+        } else {
+          try discard(lease, previous)
+        }
+      }
       session = RgbLibSession(wallet: wallet, lease: lease, profile: profile, reuse: try p.bool("reuseAddresses"))
       try session.save()
     } catch {
@@ -249,7 +268,7 @@ public final class RgbLibSwiftHelper: NSObject {
       // the profile written above would bind it to keys rgb-lib rejected.
       if created {
         let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: lease.root.path)) ?? [] where name != rgbLockName {
+        for name in (try? fm.contentsOfDirectory(atPath: lease.root.path)) ?? [] where !rgbIgnorable(name) {
           try? fm.removeItem(at: lease.root.appendingPathComponent(name))
         }
       }
@@ -278,6 +297,31 @@ public final class RgbLibSwiftHelper: NSObject {
     }
     try rollback(lease)
     return false
+  }
+  /// Keeps the wallet a replacing restore set aside, once the restored wallet
+  /// has opened: renamed to `<fingerprint>.vss-replaced-<time>` next to the
+  /// wallet directory, for the app to check and delete. It may hold state the
+  /// backup does not (newer transfers). The aside profile goes first, so a
+  /// `recover` after a kill here never puts it over the restored wallet's;
+  /// with the profile gone and the wallet still aside, `recover` reads a
+  /// complete restore and the next `open` comes back here.
+  private static func keepReplaced(_ lease: RgbLibLease) throws {
+    let fm = FileManager.default
+    let previous = lease.root.appendingPathComponent(rgbPreviousName)
+    let profile = previous.appendingPathComponent(rgbProfileName)
+    if fm.fileExists(atPath: profile.path) { try fm.removeItem(at: profile) }
+    let time = Int64(Date().timeIntervalSince1970 * 1000)
+    for old in try asideWallets(previous) {
+      let base = "\(old.lastPathComponent)\(rgbReplacedSuffix)\(time)"
+      var kept = lease.root.appendingPathComponent(base)
+      var n = 1
+      while fm.fileExists(atPath: kept.path) {
+        kept = lease.root.appendingPathComponent("\(base)-\(n)")
+        n += 1
+      }
+      try fm.moveItem(at: old, to: kept)
+    }
+    try discard(lease, previous)
   }
   private static func asideWallets(_ previous: URL) throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at: previous, includingPropertiesForKeys: [.isDirectoryKey])
@@ -339,7 +383,7 @@ public final class RgbLibSwiftHelper: NSObject {
   private static func restore(backupPath: String, password: String, dataDir: String, vssState: String? = nil) throws {
     let lease = try RgbLibLease(dataDir)
     let fm = FileManager.default
-    guard try fm.contentsOfDirectory(atPath: lease.root.path).allSatisfy({ $0 == rgbLockName }) else {
+    guard try fm.contentsOfDirectory(atPath: lease.root.path).allSatisfy(rgbIgnorable) else {
       throw RgbBridgeFailure(code: "WALLET_STORAGE_NOT_EMPTY", message: "Restore requires an empty directory")
     }
     defer { try? fm.removeItem(at: lease.root.appendingPathComponent(rgbStageName)) }
@@ -353,7 +397,7 @@ public final class RgbLibSwiftHelper: NSObject {
   /// updated, and the restored wallet is renamed into place last: a failure
   /// before that puts the old wallet back. After it, the old one stays until
   /// `open` has opened the restored wallet; see `recover`.
-  private static func replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?) throws {
+  private static func replaceWallet(backupPath: String, password: String, dataDir: String, fingerprint: String, vssState: String?, keep: Bool) throws {
     let lease = try RgbLibLease(dataDir)
     let fm = FileManager.default
     // A restore that was never opened is dropped for the previous wallet.
@@ -381,6 +425,8 @@ public final class RgbLibSwiftHelper: NSObject {
     try fm.createDirectory(at: previous, withIntermediateDirectories: false)
     do {
       try JSONSerialization.data(withJSONObject: current).write(to: previous.appendingPathComponent(rgbProfileName), options: .atomic)
+      // Read by `open`: keep the replaced wallet instead of deleting it.
+      if keep { try Data().write(to: previous.appendingPathComponent(rgbKeepName), options: .atomic) }
       if fm.fileExists(atPath: walletDir.path) {
         try fm.moveItem(at: walletDir, to: previous.appendingPathComponent(name))
       }
@@ -405,7 +451,7 @@ public final class RgbLibSwiftHelper: NSObject {
     let file = dir.appendingPathComponent("wallet.backup")
     try bytes.write(to: file, options: [.atomic, .completeFileProtection])
     if let replace = p.optional("replaceFingerprint") {
-      try replaceWallet(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), fingerprint: replace, vssState: p.optional("vssState"))
+      try replaceWallet(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), fingerprint: replace, vssState: p.optional("vssState"), keep: p.values["keepReplaced"] as? Bool ?? false)
     } else {
       try restore(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), vssState: p.optional("vssState"))
     }
@@ -488,7 +534,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 10, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 11, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()

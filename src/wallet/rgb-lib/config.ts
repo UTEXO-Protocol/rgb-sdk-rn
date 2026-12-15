@@ -8,7 +8,7 @@ import { WalletBackendError } from '../wallet-errors';
 /** Release of the Swift and Kotlin bindings, as written in their `version.json`. */
 export const RGB_LIB_VERSION = '0.3.0-beta.7-upstream-dev-bfa.8-bfa';
 export const RGB_LIB_REVISION = 'cafe66e49d58038a69dd05f8065e3fe96a9d1601';
-export const RGB_LIB_BRIDGE_VERSION = 10;
+export const RGB_LIB_BRIDGE_VERSION = 11;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {
@@ -33,11 +33,16 @@ export interface RgbLibRnOptions {
    * regtest and signet_custom, where VSS is off unless this or `vss` is set;
    * `null` turns VSS off. The store is
    * `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, and the
-   * signing key and backup password come from the mnemonic. Construction
-   * and `init()` make no VSS call.
+   * signing key and backup password come from the BIP-39 seed of the
+   * mnemonic. Construction and `init()` make no VSS call.
    */
   vssUrl?: string | null;
-  /** An explicit VSS identity instead of the derived one; not with `vssUrl`. */
+  /**
+   * An explicit VSS identity instead of the seed-derived one; not with
+   * `vssUrl`. The backup password stays derived from the mnemonic text, and
+   * the app must keep the signing key: such a backup does not restore from
+   * the mnemonic alone.
+   */
   vss?: VssBackupConfig;
 }
 

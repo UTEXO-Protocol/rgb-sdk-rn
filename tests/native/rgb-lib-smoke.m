@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@10], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@11], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -314,6 +314,9 @@ int main(void) {
     check(![fm fileExistsAtPath:discarded], "The discarded wallet was not deleted later");
 
     // The same for the previous wallet, once the restored one opens.
+    NSArray *(^keptWallets)(void) = ^{
+      return [[fm contentsOfDirectoryAtPath:byteRestored error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", [fingerprint stringByAppendingString:@".vss-replaced-"]]];
+    };
     blockDeleting();
     call(@"restoreBackupBytes", replace);
     NSArray *tmpLeft = [[fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'rgb-backup-'"]];
@@ -330,6 +333,20 @@ int main(void) {
     check(![fm fileExistsAtPath:discarded], "The replaced wallet was not deleted later");
     check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The cleanup changed the restored wallet");
     call(@"closeWallet", @{@"handle":handle});
+    check(keptWallets().count == 0, "A restore without keepReplaced kept the replaced wallet");
+
+    // With keepReplaced, the replaced wallet is kept next to the restored one.
+    NSMutableDictionary *keepReplace = [replace mutableCopy];
+    keepReplace[@"keepReplaced"] = @YES;
+    call(@"restoreBackupBytes", keepReplace);
+    handle = call(@"openWallet", params);
+    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "A kept restore did not install the backup");
+    call(@"closeWallet", @{@"handle":handle});
+    check(![fm fileExistsAtPath:previous], "Keeping left the set-aside directory");
+    check(![fm fileExistsAtPath:discarded], "The kept wallet was deleted");
+    check(keptWallets().count == 1, "The replaced wallet was not kept");
+    NSString *keptDir = [byteRestored stringByAppendingPathComponent:keptWallets()[0]];
+    check([[NSString stringWithContentsOfFile:[keptDir stringByAppendingPathComponent:@"rgb-sdk-vss.json"] encoding:NSUTF8StringEncoding error:nil] isEqual:@"known-new"], "The kept wallet is not the replaced one");
 
     // A replacing restore killed after setting the wallet aside: open puts it back.
     [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
@@ -344,6 +361,27 @@ int main(void) {
     handle = call(@"openWallet", params);
     check(![fm fileExistsAtPath:previous], "Recovery kept the replaced wallet");
     call(@"closeWallet", @{@"handle":handle});
+    check(keptWallets().count == 1, "Recovery without keepReplaced kept the replaced wallet");
+    // The same with keepReplaced: open keeps the old one aside.
+    [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
+    [fm copyItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil];
+    [fm createFileAtPath:[previous stringByAppendingPathComponent:@"keep-replaced"] contents:[NSData data] attributes:nil];
+    handle = call(@"openWallet", params);
+    check(![fm fileExistsAtPath:previous], "Recovery left the set-aside directory");
+    call(@"closeWallet", @{@"handle":handle});
+    check(keptWallets().count == 2, "Recovery with keepReplaced did not keep the replaced wallet");
+
+    // A kept wallet does not make a directory non-empty for a restore or a new wallet.
+    NSString *keptOnly = [base stringByAppendingPathComponent:@"kept-only"];
+    check([fm createDirectoryAtPath:keptOnly withIntermediateDirectories:NO attributes:nil error:nil], "Cannot create a directory");
+    check([fm copyItemAtPath:keptDir toPath:[keptOnly stringByAppendingPathComponent:keptWallets()[0]] error:nil], "Cannot copy a kept wallet");
+    call(@"restoreBackupBytes", @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":keptOnly, @"replaceFingerprint":NSNull.null});
+    NSMutableDictionary *keptParams = [params mutableCopy];
+    keptParams[@"dataDir"] = keptOnly;
+    handle = call(@"openWallet", keptParams);
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "A restore next to a kept wallet did not open");
+    call(@"closeWallet", @{@"handle":handle});
+    check([fm fileExistsAtPath:[keptOnly stringByAppendingPathComponent:keptWallets()[0]]], "A restore removed a kept wallet");
 
     // restoreBackupBytes into an empty directory, as restoreBackup.
     NSString *bytesFresh = [base stringByAppendingPathComponent:@"bytes-fresh"];

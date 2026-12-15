@@ -354,7 +354,7 @@ async function installIos() {
 try {
   await installIos();
   log(
-    `Android uses com.utexo:rgb-lib-bfa-android:${pin.version} from Maven Central.`
+    `Android uses ${pin.android.group}:${pin.android.artifact}:${pin.android.version} from Maven Central.`
   );
 } catch (error) {
   const detail = error.stderr?.toString().trim() || error.message;

@@ -14,6 +14,8 @@ import {
 import {
   RGB_LIB_VERSION,
   RGB_LIB_REVISION,
+  RGB_LIB_ANDROID_VERSION,
+  RGB_LIB_ANDROID_REVISION,
   RGB_LIB_BRIDGE_VERSION,
   resolveRgbLibConfig,
   configEquals,
@@ -23,6 +25,7 @@ import * as amounts from '../lib/module/wallet/rgb-lib/amounts.js';
 import * as map from '../lib/module/wallet/rgb-lib/mappers.js';
 import { decodeNativeBase64 } from '../lib/module/wallet/rgb-lib/base64.js';
 import { toBackendError } from '../lib/module/wallet/rgb-lib/errors.js';
+import { assertRuntime } from '../lib/module/wallet/rgb-lib/native.js';
 import {
   DEFAULT_INDEXER_URLS,
   DEFAULT_TRANSPORT_ENDPOINTS,
@@ -214,6 +217,36 @@ test('native pins agree with the UniFFI artifact manifest', () => {
   assert.equal(manifest.version, RGB_LIB_VERSION);
   assert.equal(manifest.sourceRevision, RGB_LIB_REVISION);
   assert.equal(manifest.bridgeVersion, RGB_LIB_BRIDGE_VERSION);
+  assert.equal(manifest.android.version, RGB_LIB_ANDROID_VERSION);
+  assert.equal(manifest.android.sourceRevision, RGB_LIB_ANDROID_REVISION);
+  // The Kotlin sources import the package of the pinned Android binding.
+  for (const file of ['RgbLibSessionStore.kt', 'RgbLibDtos.kt']) {
+    const text = fs.readFileSync(
+      new URL(
+        `../android/src/main/java/com/utexo/rgblibrn/${file}`,
+        import.meta.url
+      ),
+      'utf8'
+    );
+    assert.ok(text.includes(`import ${manifest.android.kotlinPackage}.*`));
+  }
+});
+test('each platform accepts only its own rgb-lib pin', () => {
+  const android = {
+    ...runtime,
+    version: RGB_LIB_ANDROID_VERSION,
+    sourceRevision: RGB_LIB_ANDROID_REVISION,
+  };
+  assert.doesNotThrow(() => assertRuntime(android, 'android'));
+  assert.doesNotThrow(() => assertRuntime(runtime, 'ios'));
+  assert.throws(
+    () => assertRuntime(runtime, 'android'),
+    code('NATIVE_VERSION_MISMATCH')
+  );
+  assert.throws(
+    () => assertRuntime(android, 'ios'),
+    code('NATIVE_VERSION_MISMATCH')
+  );
 });
 test('native bridges report the manifest bridge version and read artifact provenance', () => {
   const source = (file) =>
@@ -230,11 +263,21 @@ test('native bridges report the manifest bridge version and read artifact proven
     kotlin,
     new RegExp(`"bridgeVersion" to ${RGB_LIB_BRIDGE_VERSION},`)
   );
-  // Version and revision come from the artifacts, never from constants.
+  // Version and revision come from the artifact (iOS) or the Gradle pin
+  // (Android, through BuildConfig), never from constants in the bridges.
   for (const text of [swift, kotlin]) {
     assert.ok(!text.includes(RGB_LIB_REVISION));
+    assert.ok(!text.includes(RGB_LIB_ANDROID_REVISION));
     assert.ok(text.includes('source_commit'));
   }
+  const module = source(
+    'android/src/main/java/com/utexo/rgblibrn/RgbLibModule.kt'
+  );
+  assert.ok(module.includes('BuildConfig.RGB_LIB_SOURCE_REVISION'));
+  assert.match(
+    source('android/build.gradle'),
+    /buildConfigField "String", "RGB_LIB_SOURCE_REVISION", "\\"\$\{rgbLibPin\.sourceRevision\}\\""/
+  );
 });
 test('network info omits block height when the UniFFI API does not expose it', async () => {
   const { wallet } = fixture({

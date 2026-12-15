@@ -1,17 +1,30 @@
+import { Platform } from 'react-native';
 import NativeRgbLib from '../../native/NativeRgbLib';
 import type { Spec, NativeRuntimeInfo } from '../../native/NativeRgbLib';
 import { WalletBackendError } from '../wallet-errors';
 import {
   RGB_LIB_VERSION,
   RGB_LIB_REVISION,
+  RGB_LIB_ANDROID_VERSION,
+  RGB_LIB_ANDROID_REVISION,
   RGB_LIB_BRIDGE_VERSION,
 } from './config';
 
-/** Session creation and archive restore must accept exactly the same runtime. */
-export function assertRuntime(runtime: NativeRuntimeInfo): void {
+/**
+ * Session creation and archive restore must accept exactly the same runtime:
+ * the platform's own pin (Android and iOS may pin different rgb-lib builds).
+ */
+export function assertRuntime(
+  runtime: NativeRuntimeInfo,
+  platform: string = Platform.OS
+): void {
+  const [version, revision] =
+    platform === 'android'
+      ? [RGB_LIB_ANDROID_VERSION, RGB_LIB_ANDROID_REVISION]
+      : [RGB_LIB_VERSION, RGB_LIB_REVISION];
   if (
-    runtime.version !== RGB_LIB_VERSION ||
-    runtime.sourceRevision !== RGB_LIB_REVISION ||
+    runtime.version !== version ||
+    runtime.sourceRevision !== revision ||
     runtime.bridgeVersion !== RGB_LIB_BRIDGE_VERSION
   ) {
     throw new WalletBackendError(

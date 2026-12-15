@@ -44,7 +44,7 @@ RgbLibRn (src/wallet/rgb-lib/rgb-lib-rn.ts)
 
 ### Type mapping
 
-DTO-to-domain mapping lives in `wallet/rgb-lib/mappers.ts`; u64 input validation lives in `amounts.ts`. Native wire u64 values remain decimal strings until an explicit safe public conversion. `native.ts` shares runtime-version validation between init and restore. The bridges report `version` and `sourceRevision` from the artifact's own `version.json` (the AAR asset `rgb-lib-bfa-version.json`, and the copy the installer puts in `RGBLib.framework`), never from constants. `WalletBackendError` extends core `SDKError` and carries an optional `protocol`.
+DTO-to-domain mapping lives in `wallet/rgb-lib/mappers.ts`; u64 input validation lives in `amounts.ts`. Native wire u64 values remain decimal strings until an explicit safe public conversion. `native.ts` shares runtime-version validation between init and restore. The iOS bridge reports `version` and `sourceRevision` from the copy of the artifact's `version.json` that the installer puts in `RGBLib.framework`. The upstream Android AAR ships no version file, so the Android bridge reports the manifest's `android` pin, which Gradle writes into `BuildConfig`. `WalletBackendError` extends core `SDKError` and carries an optional `protocol`.
 
 ### Codegen
 
@@ -52,7 +52,7 @@ The TurboModule spec is `src/native/NativeRgbLib.ts` (module `'RgbLib'`, Android
 
 ### Native artifacts
 
-`src/bindings/rgb-lib/manifest.json` pins the upstream artifacts for both platforms. On iOS, `scripts/setup-rgb-lib-bindings.mjs` (run by `postinstall`, or `npm run bindings:rgb-lib`) downloads the pinned rgb-lib-swift release, verifies its SHA-256 and `version.json`, and builds `ios/RgbLibBindings/` (a dynamic `rgb_libFFI` wrapper of the release library plus the `RGBLib` Swift module); `RgbLib.podspec` refuses to build when the installed bindings do not match the pin. On Android, Gradle resolves `com.utexo:rgb-lib-bfa-android` from Maven Central at the pinned version; JNA (`net.java.dev.jna:jna:5.17.0@aar`) is required for UniFFI. When bumping rgb-lib, update the manifest and `RGB_LIB_VERSION`/`RGB_LIB_REVISION` in `config.ts` together; `npm test` checks they agree. Rebuild the application after changing native artifacts.
+`src/bindings/rgb-lib/manifest.json` pins the upstream artifacts for both platforms. On iOS, `scripts/setup-rgb-lib-bindings.mjs` (run by `postinstall`, or `npm run bindings:rgb-lib`) downloads the pinned rgb-lib-swift release, verifies its SHA-256 and `version.json`, and builds `ios/RgbLibBindings/` (a dynamic `rgb_libFFI` wrapper of the release library plus the `RGBLib` Swift module); `RgbLib.podspec` refuses to build when the installed bindings do not match the pin. On Android, Gradle resolves the manifest's `android` pin (`group:artifact:version`, now upstream `org.rgbtools:rgb-lib-android`, Kotlin package `org.rgbtools`) from Maven Central; JNA (`net.java.dev.jna:jna:5.17.0@aar`) is required for UniFFI. The two platforms can be pinned to different rgb-lib versions. When bumping rgb-lib, update the manifest and `RGB_LIB_VERSION`/`RGB_LIB_REVISION` (iOS) or `RGB_LIB_ANDROID_VERSION`/`RGB_LIB_ANDROID_REVISION` (Android) in `config.ts` together; `npm test` checks they agree. Rebuild the application after changing native artifacts.
 
 ### Core dependency
 

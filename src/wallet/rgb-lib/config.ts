@@ -5,9 +5,16 @@ import {
 } from '../network-endpoints';
 import { WalletBackendError } from '../wallet-errors';
 
-/** Release of the Swift and Kotlin bindings, as written in their `version.json`. */
+/** Release of the iOS (Swift) bindings, as written in their `version.json`. */
 export const RGB_LIB_VERSION = '0.3.0-beta.7-upstream-dev-bfa.8-bfa';
 export const RGB_LIB_REVISION = 'cafe66e49d58038a69dd05f8065e3fe96a9d1601';
+/**
+ * The Android pin (`android` in the manifest): upstream rgb-lib-kotlin and
+ * the rgb-lib commit it is built from. The bridge reports it from BuildConfig.
+ */
+export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.8';
+export const RGB_LIB_ANDROID_REVISION =
+  '5006b038f5b3872c3cc21ce18b873bec99d85abc';
 export const RGB_LIB_BRIDGE_VERSION = 11;
 
 /** Settings fixed for the wallet's lifetime. */

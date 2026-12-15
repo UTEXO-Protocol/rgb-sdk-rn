@@ -3,13 +3,15 @@ package com.utexo.rgblibrn
 
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
-import com.utexo.RgbLibException
+import org.rgbtools.RgbLibException
+import org.json.JSONObject
 
 @ReactModule(name = RgbLibModule.NAME)
 class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context) {
-  // The AAR ships its provenance as an asset; getRuntimeInfo reports it.
+  // The upstream AAR ships no provenance file: getRuntimeInfo reports the
+  // Android pin, which build.gradle resolves strictly and puts in BuildConfig.
   private val store = RgbLibSessionStore {
-    runCatching { context.assets.open("rgb-lib-bfa-version.json").bufferedReader().use { it.readText() } }.getOrNull()
+    JSONObject(mapOf("version" to BuildConfig.RGB_LIB_VERSION, "source_commit" to BuildConfig.RGB_LIB_SOURCE_REVISION)).toString()
   }
   // Per-handle queues, adoption and invalidation live in RgbLibDispatcher.
   private val dispatcher = RgbLibDispatcher(store::execute, this::rejection)

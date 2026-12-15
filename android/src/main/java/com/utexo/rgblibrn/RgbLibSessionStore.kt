@@ -8,7 +8,7 @@ import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.security.MessageDigest
 import java.util.UUID
-import com.utexo.*
+import org.rgbtools.*
 
 internal class RgbLibBridgeError(val code: String, message: String) : Exception(message)
 
@@ -23,7 +23,11 @@ internal fun rgbLibErrorCode(error: RgbLibException) = "RGB_LIB_" + error.javaCl
  * changes; each session's lock serializes its own native calls, so slow indexer
  * I/O on one wallet does not block others. UniFFI owns the Rust wallet.
  */
-/** [artifactInfo] returns the AAR's `rgb-lib-bfa-version.json`, or null. */
+/**
+ * [artifactInfo] returns the rgb-lib provenance (`version`, `source_commit`) as
+ * JSON, or null. The upstream AAR has no such file; RgbLibModule passes the
+ * Android pin.
+ */
 internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { null }) {
   private class Lease(input: File) : AutoCloseable {
     val root = input.canonicalFile
@@ -151,7 +155,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       }
       wallet = try {
         Wallet(
-          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas")),
+          // No rgb-lib address reuse (recorded at creation): `reuseAddresses` is the SDK's cached address.
+          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas"), false, false),
           SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness)
         )
       } catch (error: Exception) {
@@ -489,7 +494,11 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
           w.listTransfers(AssetFilter.AnyOrNone,TransferScope.All).filter { it.recipientId == recipientId }
             .firstNotNullOfOrNull { refreshed[it.batchTransferIdx]?.failure }?.let { throw it }
         }
-        w.getReceivedMint(recipientId)?.let { rgbDto(it) + ("assetId" to receivedMintAssetId(w,recipientId,it.opid)) }
+        // rgb-lib lists one mint per transfer of a reused invoice. This bridge creates
+        // single-use invoices (quota 1), so there is at most one; never pick one of several.
+        val mints = w.getReceivedMint(recipientId)
+        if (mints.size > 1) throw RgbLibBridgeError("NATIVE_ERROR","Several mints pay this recipient")
+        mints.firstOrNull()?.let { rgbDto(it) + ("assetId" to receivedMintAssetId(w,recipientId,it.opid)) }
       }
       "listUnspents" -> w.listUnspents(s.online,false,p.getBoolean("skipSync")).map { rgbDto(it) }
       "listTransactions" -> w.listTransactions(s.online,p.getBoolean("skipSync")).map { rgbDto(it) }
@@ -498,8 +507,10 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "sendBtc" -> w.sendBtc(online(s),p.getString("address"),amount(p,"amount"),amount(p,"feeRate"),p.getBoolean("skipSync"))
       "receive" -> {
         val assignment=receiveAssignment(optional(p,"assignmentKind"),if(p.isNull("amount")) null else amount(p,"amount"))
-        rgbDto(if(p.getBoolean("witness")) w.witnessReceive(s.online,optional(p,"assetId"),assignment,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null)
-          else w.blindReceive(s.online,optional(p,"assetId"),assignment,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null))
+        // As before receive amount policies: any received amount is accepted (rgb-lib still
+        // checks a mint exactly), single-use invoice (quota 1), a new address for a witness receive.
+        rgbDto(if(p.getBoolean("witness")) w.witnessReceive(s.online,optional(p,"assetId"),assignment,ReceiveAmountPolicy.WHATEVER,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null,null,null)
+          else w.blindReceive(s.online,optional(p,"assetId"),assignment,ReceiveAmountPolicy.WHATEVER,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null,null))
       }
       "decodeInvoice" -> Invoice(p.getString("invoice")).use { rgbDto(it.invoiceData()) }
       "send" -> send(s,p)

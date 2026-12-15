@@ -18,22 +18,23 @@ import java.io.File
 @Suppress("UNCHECKED_CAST")
 class RgbLibSessionStoreInstrumentationTest {
   private val context = InstrumentationRegistry.getInstrumentation().targetContext
+  // The provenance RgbLibModule passes: the Android pin, from BuildConfig.
   private val store = RgbLibSessionStore {
-    runCatching { context.assets.open("rgb-lib-bfa-version.json").bufferedReader().use { it.readText() } }.getOrNull()
+    org.json.JSONObject(mapOf("version" to BuildConfig.RGB_LIB_VERSION, "source_commit" to BuildConfig.RGB_LIB_SOURCE_REVISION)).toString()
   }
 
   /** Code the bridge reports for a real UniFFI error, exactly as JS receives it. */
   private fun rgbLibCode(block: () -> Any?): String? =
-    (runCatching(block).exceptionOrNull() as? com.utexo.RgbLibException)?.let(::rgbLibErrorCode)
+    (runCatching(block).exceptionOrNull() as? org.rgbtools.RgbLibException)?.let(::rgbLibErrorCode)
 
   private fun bridgeCode(block: () -> Any?): String? =
     (runCatching(block).exceptionOrNull() as? RgbLibBridgeError)?.code
 
   @Test
-  fun runtimeInfo_reportsTheAarProvenance() {
+  fun runtimeInfo_reportsTheAndroidPin() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(10, info["bridgeVersion"])
-    assertTrue("version from the AAR asset", (info["version"] as String).isNotEmpty())
+    assertEquals(11, info["bridgeVersion"])
+    assertEquals(BuildConfig.RGB_LIB_VERSION, info["version"])
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
 

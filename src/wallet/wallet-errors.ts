@@ -38,6 +38,12 @@ export type WalletBackendErrorCode =
   | 'VSS_ERROR'
   /** The backup is unreadable, of another wallet, or of an unknown version. */
   | 'INVALID_BACKUP'
+  /**
+   * A send whose end failed to post a consignment after its signed TX was
+   * registered: the sender proxy revoked the TX, so this send can never
+   * complete and ending it again is refused. Begin a new send.
+   */
+  | 'SEND_CANCELLED'
   | 'NATIVE_ERROR';
 
 /**

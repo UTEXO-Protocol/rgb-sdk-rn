@@ -10,6 +10,8 @@ import type {
   IRgbAssets,
   IOnchainTransfers,
   IWalletLifecycle,
+  OnchainSendRequestModel,
+  Outpoint,
   InvoiceData,
   Network,
   TransferKind,
@@ -32,7 +34,9 @@ import type {
   OnchainReceiveParams,
   ReadOptions,
   ReceiveParams,
+  RgbLibRnSendOptions,
   Transfer,
+  AssetBfa,
 } from './types';
 import type { RefreshTransfersResult } from './refresh-types';
 import type { IndexerUrlInfo } from '@utexo/rgb-sdk-core';
@@ -206,6 +210,10 @@ export interface BurnBeginResult extends EstimateFeeResult {
  */
 export interface RgbLibRnBeginEndFlows
   extends IBeginEndFlows, IPendingVanillaTxs {
+  /** With `outOfBand: true`, pays an invoice without transport endpoint. */
+  onchainSendBegin(
+    params: OnchainSendRequestModel & RgbLibRnSendOptions
+  ): Promise<string>;
   /** Prepares a burn and reserves its inputs; nothing is signed or sent. */
   burnBegin(params: BurnParams): Promise<BurnBeginResult>;
   /** Broadcasts a burn signed after `burnBegin`. */
@@ -225,8 +233,22 @@ export interface WalletBitcoin extends Omit<
   checkIndexerUrl(url: string): Promise<IndexerUrlInfo>;
 }
 /** rgb-lib operations RLN has no equivalent for. Not part of the shared contract. */
+/** `exportContract()` result, as in rgb-sdk-web. */
+export interface RgbLibRnExportedContract {
+  contract: Uint8Array;
+  media: Uint8Array[];
+}
+/** Options of `importContract()`. */
+export interface RgbLibRnImportContractOptions {
+  /** The contract's media, as `exportContract` gives them. */
+  media?: Uint8Array[];
+}
 export interface WalletMaintenance {
-  /** Sends the whole vanilla BTC balance to `address`; returns the txid. */
+  /**
+   * Sends the whole vanilla BTC balance to `address`, with no change;
+   * returns the txid. Colored UTXOs (and their assets) stay. To send those
+   * too, use `drainWalletTo`.
+   */
   drainTo(params: { address: string; feeRate?: number }): Promise<string>;
   /** Removes failed transfers from the local database. */
   deleteTransfers(params?: {
@@ -250,6 +272,21 @@ export interface WalletRgb
     filterAssetSchemas?: AssetSchemaName[];
   }): Promise<ListAssets>;
   getAssetMetadata(assetId: string): Promise<AssetMetadata>;
+  /**
+   * An asset's contract (without bundles) and its media, as bytes, for
+   * {@link importContract} on another wallet (rgb-lib 0.3.0-beta.8).
+   */
+  exportContract(assetId: string): Promise<RgbLibRnExportedContract>;
+  /**
+   * Makes an asset known to this wallet from its contract (bytes or base64),
+   * so it can be received without a consignment first. The contract must be
+   * unknown to the wallet; media it needs and the wallet lacks go in
+   * `options.media`.
+   */
+  importContract(
+    contract: Uint8Array | string,
+    options?: RgbLibRnImportContractOptions
+  ): Promise<void>;
   issueAssetCfa(params: IssueAssetCfaParams): Promise<AssetCFA>;
   issueAssetUda(params: IssueAssetUdaParams): Promise<AssetUDA>;
   blindReceive(params: ReceiveParams): ReturnType<IRgbAssets['blindReceive']>;
@@ -260,6 +297,179 @@ export interface WalletRgb
     params: OnchainReceiveParams
   ): ReturnType<IOnchainTransfers['onchainReceive']>;
   decodeRGBInvoice(params: { invoice: string }): Promise<WalletInvoiceData>;
+  /** With `outOfBand: true`, pays an invoice without transport endpoint. */
+  onchainSend(
+    params: OnchainSendRequestModel & RgbLibRnSendOptions
+  ): ReturnType<IOnchainTransfers['onchainSend']>;
+}
+/** `provideOutOfBandConsignment()` options. */
+export interface RgbLibRnOutOfBandConsignmentOptions {
+  /**
+   * The media an asset unknown to this wallet needs, as bytes; each matches
+   * an attachment of the consignment by its SHA-256 digest.
+   */
+  media?: Uint8Array[];
+}
+/** `issueAssetBfa()` input: a BFA with mint rights and no units. */
+export interface RgbLibRnIssueAssetBfaParams {
+  ticker: string;
+  name: string;
+  precision: number;
+  /** How many mint rights to issue, 1 to 255. */
+  mintRights: number;
+  /** The EVM chain ID, as a u64. */
+  chainId: number | bigint | string;
+  /** The bridge contract on that chain. */
+  contractAddress: string;
+  /** An optional reject list contract on the same chain. */
+  rejectListAddress?: string | null;
+  /** Issue the link right. Default false. */
+  linkRight?: boolean;
+  /** The contract this asset is linked from. */
+  linkedFromContract?: string | null;
+  /** Skip the checks on `linkedFromContract`. Default false. */
+  skipContractChecks?: boolean;
+}
+/** `inspectPsbt()` result; amounts in sats. */
+export interface RgbLibRnPsbtInspection {
+  txid: string;
+  inputs: { outpoint: Outpoint; amountSat: number; isMine: boolean }[];
+  outputs: {
+    /** Absent for a script with no address (an OP_RETURN). */
+    address?: string;
+    scriptPubkeyHex: string;
+    amountSat: number;
+    isOpReturn: boolean;
+    isMine: boolean;
+  }[];
+  totalInputSat: number;
+  totalOutputSat: number;
+  feeSat: number;
+  signatureCount: number;
+  sizeVbytes: number;
+}
+export interface RgbLibRnWalletDescriptors {
+  colored: string;
+  vanilla: string;
+}
+/**
+ * `drainWalletTo()`: rgb-lib's `drainTo`. Sends every UTXO of the wallet,
+ * colored ones included, to `address`, which **destroys the wallet's RGB
+ * assets**. `destroyAssets: true` is required to say so.
+ */
+export interface RgbLibRnDrainParams {
+  address: string;
+  /** sat/vB. Default: the SDK's fee rate. */
+  feeRate?: number;
+  /** Must be `true`: the colored UTXOs are spent and their assets destroyed. */
+  destroyAssets: true;
+}
+export interface RgbLibRnDrainBeginResult {
+  /** The unsigned PSBT (base64) to show and sign. */
+  psbt: string;
+  txid: string;
+}
+/** `deleteFailedTransfers()`: one failed batch, or every failed one. */
+export interface RgbLibRnDeleteTransfersParams {
+  batchTransferIdx?: number;
+  /** Without `batchTransferIdx`: only the transfers with no asset. */
+  noAssetOnly?: boolean;
+}
+/** `link()`: links an IFA or BFA asset that has the link right to another contract. */
+export interface RgbLibRnLinkParams {
+  assetId: string;
+  /** The contract the asset is linked to. */
+  linkedToContract: string;
+  /** sat/vB. Default: the SDK's fee rate. */
+  feeRate?: number;
+  /** Default 1. */
+  minConfirmations?: number;
+  /** Skip the checks on `linkedToContract`. Default false. */
+  skipContractChecks?: boolean;
+}
+/** What `linkBegin` shows before approval, and what recovery needs. */
+export interface RgbLibRnLinkBeginResult {
+  /** The unsigned PSBT (base64) to show and sign. */
+  psbt: string;
+  txid: string;
+  /** For `failTransfers` if the link is not approved. */
+  batchTransferIdx: number;
+}
+/** rgb-lib 0.3.0-beta.8 operations with no shared-contract equivalent, as in rgb-sdk-web. */
+export interface WalletRgbLibOnly {
+  /**
+   * Out of band, sender side: records the receiver's ACK of a send made
+   * with `outOfBand: true`. Resolves with the operation when this ACK
+   * completes the batch and its TX is broadcast, else `undefined`.
+   */
+  provideOutOfBandAck(
+    recipientId: string
+  ): Promise<{ txid: string; batchTransferIdx: number } | undefined>;
+  /**
+   * Out of band, receiver side: takes the consignment the sender handed
+   * over (bytes or base64) for an invoice made with `outOfBand: true`,
+   * validates it and accepts it. The result is `refresh()`'s. Then give the
+   * sender the ACK.
+   */
+  provideOutOfBandConsignment(
+    consignment: Uint8Array | string,
+    options?: RgbLibRnOutOfBandConsignmentOptions
+  ): Promise<RefreshTransfersResult>;
+  /**
+   * Issues a BFA (Bridged Fungible Asset) with mint rights and no units;
+   * mainnet needs `allowRecklessSchemas`.
+   */
+  issueAssetBfa(params: RgbLibRnIssueAssetBfaParams): Promise<AssetBfa>;
+  /**
+   * What a PSBT (base64) spends and pays, and which inputs and outputs are
+   * this wallet's, without signing or changing it.
+   */
+  inspectPsbt(psbt: string): Promise<RgbLibRnPsbtInspection>;
+  /**
+   * The colored and vanilla output descriptors. **A wallet opened from a
+   * mnemonic gives descriptors that hold its account private keys**: treat
+   * them as the mnemonic.
+   */
+  getDescriptors(): Promise<RgbLibRnWalletDescriptors>;
+  /**
+   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
+   * `address`. **It destroys the wallet's RGB assets**, so
+   * `destroyAssets: true` is required. Resolves with the txid.
+   */
+  drainWalletTo(params: RgbLibRnDrainParams): Promise<string>;
+  /**
+   * {@link drainWalletTo} in two steps: the unsigned PSBT to sign elsewhere,
+   * with its inputs reserved until {@link drainWalletEnd} or
+   * `abortPendingVanillaTx`.
+   */
+  drainWalletBegin(
+    params: RgbLibRnDrainParams
+  ): Promise<RgbLibRnDrainBeginResult>;
+  /** Broadcasts a signed {@link drainWalletBegin} PSBT. */
+  drainWalletEnd(params: { signedPsbt: string }): Promise<{ txid: string }>;
+  /**
+   * rgb-lib's `deleteTransfers`: deletes failed transfers, one batch or all.
+   * Resolves `true` when any was deleted.
+   */
+  deleteFailedTransfers(
+    params?: RgbLibRnDeleteTransfersParams
+  ): Promise<boolean>;
+  /**
+   * Links an IFA or BFA asset that has the link right to another contract.
+   * Mainnet needs `allowRecklessSchemas`.
+   */
+  link(
+    params: RgbLibRnLinkParams
+  ): Promise<{ txid: string; batchTransferIdx: number }>;
+  /**
+   * {@link link} in two steps: the unsigned PSBT to sign elsewhere; release
+   * its inputs with `failTransfers` if it is not approved.
+   */
+  linkBegin(params: RgbLibRnLinkParams): Promise<RgbLibRnLinkBeginResult>;
+  /** Broadcasts a signed {@link linkBegin} PSBT. */
+  linkEnd(params: {
+    signedPsbt: string;
+  }): Promise<{ txid: string; batchTransferIdx: number }>;
 }
 export interface WalletNetwork {
   getNetwork(): Network;
@@ -300,4 +510,5 @@ export interface OnchainWalletBackend<T> {
   bfa: WalletBfa;
   network: WalletNetwork;
   maintenance: WalletMaintenance;
+  rgbLib: WalletRgbLibOnly;
 }

@@ -99,8 +99,8 @@ RCT_EXPORT_MODULE(RgbLib)
   [self invoke:@"sendBtc" params:@{@"handle": handle ?: [NSNull null], @"address": address ?: [NSNull null], @"amount": amount ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null], @"skipSync": @(skipSync)} resolve:resolve reject:reject];
 }
 
-- (void)receive:(NSString *)handle witness:(BOOL)witness assetId:(NSString *)assetId amount:(NSString *)amount expirationTimestamp:(NSString *)expirationTimestamp transportEndpoints:(NSArray *)transportEndpoints minConfirmations:(double)minConfirmations assignmentKind:(NSString *)assignmentKind resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  [self invoke:@"receive" params:@{@"handle": handle ?: [NSNull null], @"witness": @(witness), @"assetId": assetId ?: [NSNull null], @"amount": amount ?: [NSNull null], @"expirationTimestamp": expirationTimestamp ?: [NSNull null], @"transportEndpoints": transportEndpoints ?: [NSNull null], @"minConfirmations": @(minConfirmations), @"assignmentKind": assignmentKind ?: [NSNull null]} resolve:resolve reject:reject];
+- (void)receive:(NSString *)handle witness:(BOOL)witness assetId:(NSString *)assetId amount:(NSString *)amount expirationTimestamp:(NSString *)expirationTimestamp transportEndpoints:(NSArray *)transportEndpoints minConfirmations:(double)minConfirmations assignmentKind:(NSString *)assignmentKind receiveAmountPolicy:(NSString *)receiveAmountPolicy encryption:(NSString *)encryption quota:(NSNumber *)quota address:(NSString *)address resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"receive" params:@{@"handle": handle ?: [NSNull null], @"witness": @(witness), @"assetId": assetId ?: [NSNull null], @"amount": amount ?: [NSNull null], @"expirationTimestamp": expirationTimestamp ?: [NSNull null], @"transportEndpoints": transportEndpoints ?: [NSNull null], @"minConfirmations": @(minConfirmations), @"assignmentKind": assignmentKind ?: [NSNull null], @"receiveAmountPolicy": receiveAmountPolicy ?: [NSNull null], @"encryption": encryption ?: [NSNull null], @"quota": quota ?: [NSNull null], @"address": address ?: [NSNull null]} resolve:resolve reject:reject];
 }
 
 - (void)decodeInvoice:(NSString *)handle invoice:(NSString *)invoice resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
@@ -211,6 +211,14 @@ RCT_EXPORT_MODULE(RgbLib)
   [self invoke:@"drainTo" params:@{@"handle": handle ?: [NSNull null], @"address": address ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null]} resolve:resolve reject:reject];
 }
 
+- (void)exportContract:(NSString *)handle assetId:(NSString *)assetId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"exportContract" params:@{@"handle": handle ?: [NSNull null], @"assetId": assetId ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)importContract:(NSString *)handle contract:(NSString *)contract media:(NSArray *)media resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"importContract" params:@{@"handle": handle ?: [NSNull null], @"contract": contract ?: [NSNull null], @"media": media ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
 - (void)checkIndexerUrl:(NSString *)handle indexerUrl:(NSString *)indexerUrl resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self invoke:@"checkIndexerUrl" params:@{@"handle": handle ?: [NSNull null], @"indexerUrl": indexerUrl ?: [NSNull null]} resolve:resolve reject:reject];
 }
@@ -249,6 +257,62 @@ RCT_EXPORT_MODULE(RgbLib)
 
 - (void)restoreBackupBytes:(NSString *)backupBase64 password:(NSString *)password dataDir:(NSString *)dataDir replaceFingerprint:(NSString *)replaceFingerprint vssState:(NSString *)vssState keepReplaced:(BOOL)keepReplaced resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self invoke:@"restoreBackupBytes" params:@{@"backupBase64": backupBase64 ?: [NSNull null], @"password": password ?: [NSNull null], @"dataDir": dataDir ?: [NSNull null], @"replaceFingerprint": replaceFingerprint ?: [NSNull null], @"vssState": vssState ?: [NSNull null], @"keepReplaced": @(keepReplaced)} resolve:resolve reject:reject];
+}
+
+- (void)inspectConsignment:(NSString *)consignment bundleFilter:(NSString *)bundleFilter witnessTxid:(NSString *)witnessTxid resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"inspectConsignment" params:@{@"consignment": consignment ?: [NSNull null], @"bundleFilter": bundleFilter ?: [NSNull null], @"witnessTxid": witnessTxid ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)validateConsignment:(NSString *)consignment network:(NSString *)network indexerKind:(NSString *)indexerKind indexerUrl:(NSString *)indexerUrl username:(NSString *)username password:(NSString *)password cookieFile:(NSString *)cookieFile evmChainIds:(NSArray *)evmChainIds evmRpcUrls:(NSArray *)evmRpcUrls minConfirmations:(NSNumber *)minConfirmations txid:(NSString *)txid expectedAssetId:(NSString *)expectedAssetId inspect:(NSString *)inspect inspectWitnessTxid:(NSString *)inspectWitnessTxid resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"validateConsignment" params:@{@"consignment": consignment ?: [NSNull null], @"network": network ?: [NSNull null], @"indexerKind": indexerKind ?: [NSNull null], @"indexerUrl": indexerUrl ?: [NSNull null], @"username": username ?: [NSNull null], @"password": password ?: [NSNull null], @"cookieFile": cookieFile ?: [NSNull null], @"evmChainIds": evmChainIds ?: [NSNull null], @"evmRpcUrls": evmRpcUrls ?: [NSNull null], @"minConfirmations": minConfirmations ?: [NSNull null], @"txid": txid ?: [NSNull null], @"expectedAssetId": expectedAssetId ?: [NSNull null], @"inspect": inspect ?: [NSNull null], @"inspectWitnessTxid": inspectWitnessTxid ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)fillSpvProofs:(NSString *)consignment indexerKind:(NSString *)indexerKind indexerUrl:(NSString *)indexerUrl username:(NSString *)username password:(NSString *)password cookieFile:(NSString *)cookieFile resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"fillSpvProofs" params:@{@"consignment": consignment ?: [NSNull null], @"indexerKind": indexerKind ?: [NSNull null], @"indexerUrl": indexerUrl ?: [NSNull null], @"username": username ?: [NSNull null], @"password": password ?: [NSNull null], @"cookieFile": cookieFile ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)provideOutOfBandAck:(NSString *)handle recipientId:(NSString *)recipientId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"provideOutOfBandAck" params:@{@"handle": handle ?: [NSNull null], @"recipientId": recipientId ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)provideOutOfBandConsignment:(NSString *)handle consignment:(NSString *)consignment media:(NSArray *)media resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"provideOutOfBandConsignment" params:@{@"handle": handle ?: [NSNull null], @"consignment": consignment ?: [NSNull null], @"media": media ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)issueAssetBfa:(NSString *)handle ticker:(NSString *)ticker name:(NSString *)name precision:(double)precision mintRights:(double)mintRights chainId:(NSString *)chainId contractAddress:(NSString *)contractAddress rejectListAddress:(NSString *)rejectListAddress linkRight:(BOOL)linkRight linkedFromContract:(NSString *)linkedFromContract skipContractChecks:(BOOL)skipContractChecks resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"issueAssetBfa" params:@{@"handle": handle ?: [NSNull null], @"ticker": ticker ?: [NSNull null], @"name": name ?: [NSNull null], @"precision": @(precision), @"mintRights": @(mintRights), @"chainId": chainId ?: [NSNull null], @"contractAddress": contractAddress ?: [NSNull null], @"rejectListAddress": rejectListAddress ?: [NSNull null], @"linkRight": @(linkRight), @"linkedFromContract": linkedFromContract ?: [NSNull null], @"skipContractChecks": @(skipContractChecks)} resolve:resolve reject:reject];
+}
+
+- (void)inspectPsbt:(NSString *)handle psbt:(NSString *)psbt resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"inspectPsbt" params:@{@"handle": handle ?: [NSNull null], @"psbt": psbt ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)getDescriptors:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"getDescriptors" params:@{@"handle": handle ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)drainToBegin:(NSString *)handle address:(NSString *)address feeRate:(NSString *)feeRate resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"drainToBegin" params:@{@"handle": handle ?: [NSNull null], @"address": address ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)drainToEnd:(NSString *)handle signedPsbt:(NSString *)signedPsbt resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"drainToEnd" params:@{@"handle": handle ?: [NSNull null], @"signedPsbt": signedPsbt ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)link:(NSString *)handle assetId:(NSString *)assetId linkedToContract:(NSString *)linkedToContract feeRate:(NSString *)feeRate minConfirmations:(double)minConfirmations skipContractChecks:(BOOL)skipContractChecks resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"link" params:@{@"handle": handle ?: [NSNull null], @"assetId": assetId ?: [NSNull null], @"linkedToContract": linkedToContract ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null], @"minConfirmations": @(minConfirmations), @"skipContractChecks": @(skipContractChecks)} resolve:resolve reject:reject];
+}
+
+- (void)linkBegin:(NSString *)handle assetId:(NSString *)assetId linkedToContract:(NSString *)linkedToContract feeRate:(NSString *)feeRate minConfirmations:(double)minConfirmations skipContractChecks:(BOOL)skipContractChecks resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"linkBegin" params:@{@"handle": handle ?: [NSNull null], @"assetId": assetId ?: [NSNull null], @"linkedToContract": linkedToContract ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null], @"minConfirmations": @(minConfirmations), @"skipContractChecks": @(skipContractChecks)} resolve:resolve reject:reject];
+}
+
+- (void)linkEnd:(NSString *)handle signedPsbt:(NSString *)signedPsbt resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"linkEnd" params:@{@"handle": handle ?: [NSNull null], @"signedPsbt": signedPsbt ?: [NSNull null]} resolve:resolve reject:reject];
+}
+
+- (void)sendBtcDryRun:(NSString *)handle address:(NSString *)address amount:(NSString *)amount feeRate:(NSString *)feeRate resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self invoke:@"sendBtcDryRun" params:@{@"handle": handle ?: [NSNull null], @"address": address ?: [NSNull null], @"amount": amount ?: [NSNull null], @"feeRate": feeRate ?: [NSNull null]} resolve:resolve reject:reject];
 }
 @end
 #endif

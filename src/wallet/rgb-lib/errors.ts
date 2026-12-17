@@ -24,6 +24,9 @@ const BRIDGE_CODES: readonly WalletBackendErrorCode[] = [
 function libraryCode(variant: string): WalletBackendErrorCode {
   if (variant === 'AssetNotFound') return 'ASSET_NOT_FOUND';
   if (variant === 'WatchOnly') return 'UNSUPPORTED_CAPABILITY';
+  // The send was revoked on the sender proxy and can never complete: the app
+  // must begin a new one, so it needs its own code (as rgb-sdk-web).
+  if (variant === 'SendCancelled') return 'SEND_CANCELLED';
   if (variant.startsWith('Invalid')) return 'INVALID_PARAMS';
   if (variant.startsWith('Insufficient')) return 'INSUFFICIENT_FUNDS';
   return 'NATIVE_ERROR';
@@ -46,6 +49,12 @@ export function rgbLibErrorCode(code: unknown): WalletBackendErrorCode {
 export function isCannotEndTransfer(error: unknown): boolean {
   const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
   return cause?.code === 'RGB_LIB_CannotEndTransfer';
+}
+
+/** rgb-lib refused to end a send its own earlier end cancelled. */
+export function isSendCancelled(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
+  return cause?.code === 'RGB_LIB_SendCancelled';
 }
 
 /**

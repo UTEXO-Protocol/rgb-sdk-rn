@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@11], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@12], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -72,29 +72,81 @@ int main(void) {
     NSDictionary *receive = call(@"receive", @{
       @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":@"9007199254740993", @"expirationTimestamp":expiry,
-      @"transportEndpoints":@[], @"minConfirmations":@1
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
     });
     NSString *nftExpiry = [NSString stringWithFormat:@"%llu", (unsigned long long)NSDate.date.timeIntervalSince1970 + 86400];
     // rgb-lib only accepts an amount without a schema, so this proves the kind reached it.
     NSDictionary *nft = [RgbLibSwiftHelper execute:@"receive" params:@{
       @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":NSNull.null, @"expirationTimestamp":nftExpiry,
-      @"transportEndpoints":@[], @"minConfirmations":@1, @"assignmentKind":@"NonFungible"
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever", @"assignmentKind":@"NonFungible"
     }];
     check([nft[@"error"][@"code"] isEqual:@"RGB_LIB_InvalidAssignment"], "assignmentKind did not reach rgb-lib");
     NSDictionary *noAmount = [RgbLibSwiftHelper execute:@"receive" params:@{
       @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":NSNull.null, @"expirationTimestamp":nftExpiry,
-      @"transportEndpoints":@[], @"minConfirmations":@1, @"assignmentKind":@"Fungible"
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever", @"assignmentKind":@"Fungible"
     }];
     check([noAmount[@"error"][@"code"] isEqual:@"INVALID_CONFIG"], "Fungible receive without amount was accepted");
+    // rgb-lib 0.3.0-beta.8: a witness receive reports its address. Each option reaches
+    // rgb-lib: offline (no endpoint) it refuses a quota above 1, a reused address and a
+    // checking policy without an amount with its own errors, and keeps the encryption.
+    check([receive[@"address"] isKindOfClass:NSString.class], "Witness receive has no address");
+    NSDictionary *(^receiveError)(NSDictionary *) = ^NSDictionary *(NSDictionary *values) {
+      NSMutableDictionary *p = [@{
+        @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
+        @"amount":@"5", @"expirationTimestamp":expiry,
+        @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
+      } mutableCopy];
+      [p addEntriesFromDictionary:values];
+      return [RgbLibSwiftHelper execute:@"receive" params:p][@"error"];
+    };
+    check([receiveError(@{@"quota":@2})[@"code"] isEqual:@"RGB_LIB_InvalidQuota"], "quota did not reach rgb-lib");
+    check([receiveError(@{@"address":receive[@"address"]})[@"code"] isEqual:@"RGB_LIB_UnsupportedAddressReuse"], "address did not reach rgb-lib");
+    check([receiveError(@{@"amount":NSNull.null, @"receiveAmountPolicy":@"Exact"})[@"code"] isEqual:@"RGB_LIB_NoReceiveAmount"], "receiveAmountPolicy did not reach rgb-lib");
+    check([receiveError(@{@"witness":@NO, @"address":receive[@"address"]})[@"code"] isEqual:@"INVALID_CONFIG"], "A blind receive accepted an address");
+    NSDictionary *optional = call(@"receive", @{
+      @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
+      @"amount":@"5", @"expirationTimestamp":expiry,
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"AtLeast",
+      @"encryption":@"Optional", @"quota":@1
+    });
+    check([call(@"decodeInvoice", @{@"handle":handle, @"invoice":optional[@"invoice"]})[@"encryption"] isEqual:@"Optional"], "Receive encryption did not reach rgb-lib");
+    NSDictionary *unknownExport = [RgbLibSwiftHelper execute:@"exportContract" params:@{@"handle":handle, @"assetId":@"rgb:unknown"}];
+    check(unknownExport[@"error"] != nil, "exportContract of an unknown asset succeeded");
+    NSDictionary *badImport = [RgbLibSwiftHelper execute:@"importContract" params:@{@"handle":handle, @"contract":@"AQID", @"media":@[]}];
+    check([badImport[@"error"][@"code"] isEqual:@"RGB_LIB_InvalidContract"], "importContract accepted a file that is not a contract");
+    // rgb-lib 0.3.0-beta.8 methods that need no network.
+    NSDictionary *descriptors = call(@"getDescriptors", @{@"handle":handle});
+    check([descriptors[@"colored"] length] > 0 && [descriptors[@"vanilla"] length] > 0, "getDescriptors returned no descriptors");
+    NSDictionary *badPsbt = [RgbLibSwiftHelper execute:@"inspectPsbt" params:@{@"handle":handle, @"psbt":@"AQID"}];
+    check([badPsbt[@"error"][@"code"] hasPrefix:@"RGB_LIB_"], "inspectPsbt accepted a PSBT that is not one");
+    NSDictionary *badConsignment = [RgbLibSwiftHelper execute:@"inspectConsignment" params:@{@"consignment":@"AQID", @"bundleFilter":@"Terminals", @"witnessTxid":NSNull.null}];
+    check([badConsignment[@"error"][@"code"] hasPrefix:@"RGB_LIB_"], "inspectConsignment accepted a file that is not a consignment");
+    NSDictionary *badFilter = [RgbLibSwiftHelper execute:@"inspectConsignment" params:@{@"consignment":@"AQID", @"bundleFilter":@"Nope", @"witnessTxid":NSNull.null}];
+    check([badFilter[@"error"][@"code"] isEqual:@"INVALID_CONFIG"], "inspectConsignment accepted an unknown bundle filter");
+    // Issuing needs UTXOs, so offline the call reaches rgb-lib's allocation check.
+    NSDictionary *bfa = [RgbLibSwiftHelper execute:@"issueAssetBfa" params:@{
+      @"handle":handle, @"ticker":@"BFA", @"name":@"Bridged", @"precision":@2, @"mintRights":@1,
+      @"chainId":@"18446744073709551615", @"contractAddress":@"0x00000000000000000000000000000000000000aa",
+      @"rejectListAddress":NSNull.null, @"linkRight":@NO, @"linkedFromContract":NSNull.null, @"skipContractChecks":@NO
+    }];
+    check([bfa[@"error"][@"code"] isEqual:@"RGB_LIB_InsufficientAllocationSlots"], "issueAssetBfa did not reach rgb-lib");
+    NSDictionary *badChain = [RgbLibSwiftHelper execute:@"issueAssetBfa" params:@{
+      @"handle":handle, @"ticker":@"BFA", @"name":@"Bridged", @"precision":@2, @"mintRights":@1,
+      @"chainId":@"18446744073709551616", @"contractAddress":@"0x00000000000000000000000000000000000000aa",
+      @"rejectListAddress":NSNull.null, @"linkRight":@NO, @"linkedFromContract":NSNull.null, @"skipContractChecks":@NO
+    }];
+    check([badChain[@"error"][@"code"] isEqual:@"INVALID_CONFIG"], "issueAssetBfa accepted a chain ID above u64");
+    NSDictionary *badOob = [RgbLibSwiftHelper execute:@"provideOutOfBandAck" params:@{@"handle":handle, @"recipientId":@"unknown"}];
+    check([badOob[@"error"][@"code"] isEqual:@"WALLET_OFFLINE"], "provideOutOfBandAck did not need a connection");
     NSDictionary *invoice = call(@"decodeInvoice", @{@"handle":handle, @"invoice":receive[@"invoice"]});
     check([invoice[@"assignment"][@"amount"] isEqual:@"9007199254740993"], "Invoice amount was rounded");
     check([invoice[@"encryption"] isEqual:@"Required"], "Invoice encryption changed");
     check([invoice[@"publicKey"] isEqual:receive[@"publicKey"]], "Invoice public key changed");
     check([invoice[@"expirationTimestamp"] isEqual:expiry], "Invoice expiry changed");
     NSArray *history = call(@"listTransfers", @{@"handle":handle, @"assetId":NSNull.null, @"txid":NSNull.null});
-    check(history.count == 1, "Receive is missing from history");
+    check(history.count == 2, "Receives are missing from history");
     check([history[0][@"requestedAssignment"][@"amount"] isEqual:@"9007199254740993"], "History amount was rounded");
     check([history[0][@"expiration"] isEqual:expiry], "History expiry changed");
     // send validates the invoice before going online, so nothing can be broadcast.
@@ -116,7 +168,7 @@ int main(void) {
     NSDictionary *expiring = call(@"receive", @{
       @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":@"5", @"expirationTimestamp":soon,
-      @"transportEndpoints":@[], @"minConfirmations":@1
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
     });
     check([rejected(@{@"invoice":expiring[@"invoice"]})[@"message"] isEqual:@"Invoice expires too soon"], "send accepted an invoice expiring within 600 seconds");
     NSMutableDictionary *signetParams = [params mutableCopy];
@@ -126,7 +178,7 @@ int main(void) {
     NSDictionary *foreign = call(@"receive", @{
       @"handle":signet, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":@"5", @"expirationTimestamp":expiry,
-      @"transportEndpoints":@[], @"minConfirmations":@1
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
     });
     // JS maps the public "utexo" deployment to native "signet" before openWallet.
     check([foreign[@"invoice"] containsString:@"/sb:"], "Standard signet invoice must use sb, not sbc");
@@ -143,7 +195,7 @@ int main(void) {
     NSDictionary *customReceive = call(@"receive", @{
       @"handle":custom, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":@"5", @"expirationTimestamp":expiry,
-      @"transportEndpoints":@[], @"minConfirmations":@1
+      @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
     });
     check([customReceive[@"invoice"] containsString:@"/sbc:"], "Custom signet invoice must use sbc");
     check([call(@"decodeInvoice", @{@"handle":custom, @"invoice":customReceive[@"invoice"]})[@"network"] isEqual:@"utexo"], "Custom signet invoice decoded as another network");

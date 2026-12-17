@@ -18,6 +18,36 @@ internal fun rgbDto(v: Assignment): Map<String, Any?> = when(v) {
   Assignment.MintRight -> mapOf("type" to "MintRight", "amount" to null)
   Assignment.LinkRight -> mapOf("type" to "LinkRight", "amount" to null)
 }
+// rgb-lib's enums with data: { type, ... } objects, every field present.
+internal fun rgbDto(v: TransitionGlobal): Map<String, Any?> = when(v) {
+  is TransitionGlobal.IssuedSupply -> mapOf("type" to "IssuedSupply", "value" to v.amount.toString())
+  is TransitionGlobal.BurnedAsset -> mapOf("type" to "BurnedAsset", "value" to v.amount.toString())
+  is TransitionGlobal.BurnedInflation -> mapOf("type" to "BurnedInflation", "value" to v.amount.toString())
+  is TransitionGlobal.BurnReason -> mapOf("type" to "BurnReason", "value" to v.reason)
+  is TransitionGlobal.LinkedToContract -> mapOf("type" to "LinkedToContract", "value" to v.contractId)
+}
+internal fun rgbDto(v: TransitionMetadata): Map<String, Any?> = when(v) {
+  is TransitionMetadata.AllowedInflation -> mapOf("type" to "AllowedInflation", "value" to v.amount.toString())
+  is TransitionMetadata.BeforeBlock -> mapOf("type" to "BeforeBlock", "value" to v.block.toString())
+}
+internal fun rgbDto(v: RgbBridgeLocationInfo): Map<String, Any?> = when(v) {
+  is RgbBridgeLocationInfo.Evm -> mapOf("type" to "Evm", "url" to null, "contract" to rgbDto(v.contract))
+}
+internal fun rgbDto(v: RgbRejectListInfo): Map<String, Any?> = when(v) {
+  is RgbRejectListInfo.Url -> mapOf("type" to "Url", "url" to v.url, "contract" to null)
+  is RgbRejectListInfo.Evm -> mapOf("type" to "Evm", "url" to null, "contract" to rgbDto(v.contract))
+}
+internal fun rgbDto(v: WitnessValidationStatus): Map<String, Any?> = when(v) {
+  is WitnessValidationStatus.Mined -> mapOf("type" to "Mined", "height" to v.height.toDouble(), "timestamp" to v.timestamp.toString(), "blockHash" to v.blockHash)
+  WitnessValidationStatus.Tentative -> mapOf("type" to "Tentative", "height" to null, "timestamp" to null, "blockHash" to null)
+  WitnessValidationStatus.Ignored -> mapOf("type" to "Ignored", "height" to null, "timestamp" to null, "blockHash" to null)
+  WitnessValidationStatus.Archived -> mapOf("type" to "Archived", "height" to null, "timestamp" to null, "blockHash" to null)
+}
+internal fun rgbDto(v: ValidationWarning): Map<String, Any?> = when(v) {
+  is ValidationWarning.UnsafeHistory -> mapOf("type" to "UnsafeHistory", "txids" to v.txids, "bundleId" to null, "txid" to null, "details" to null)
+  is ValidationWarning.InvalidSpvProof -> mapOf("type" to "InvalidSpvProof", "txids" to emptyList<String>(), "bundleId" to v.bundleId, "txid" to v.txid, "details" to null)
+  is ValidationWarning.Other -> mapOf("type" to "Other", "txids" to emptyList<String>(), "bundleId" to null, "txid" to null, "details" to v.details)
+}
 internal fun rgbDto(v: Balance): Map<String, Any?> {
   val result = mutableMapOf<String, Any?>(
     "settled" to v.settled.toString(),
@@ -55,6 +85,7 @@ internal fun rgbDto(v: ReceiveData): Map<String, Any?> {
     "expirationTimestamp" to v.expirationTimestamp.toString(),
     "batchTransferIdx" to v.batchTransferIdx.toDouble(),
     "publicKey" to v.publicKey,
+    "address" to v.address?.let { it },
   )
   return result
 }
@@ -200,6 +231,188 @@ internal fun rgbDto(v: InvoiceData): Map<String, Any?> {
   )
   result["network"] = rgbNetwork(v.network)
   result["unknownQueryParams"] = v.unknownQueryParams.toSortedMap().map { (key,value) -> mapOf("key" to key,"value" to value) }
+  return result
+}
+internal fun rgbDto(v: PsbtInputInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "outpoint" to rgbDto(v.outpoint),
+    "amountSat" to v.amountSat.toString(),
+    "isMine" to v.isMine,
+  )
+  return result
+}
+internal fun rgbDto(v: PsbtOutputInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "address" to v.address?.let { it },
+    "scriptPubkeyHex" to v.scriptPubkeyHex,
+    "amountSat" to v.amountSat.toString(),
+    "isOpReturn" to v.isOpReturn,
+    "isMine" to v.isMine,
+  )
+  return result
+}
+internal fun rgbDto(v: PsbtInspection): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid,
+    "inputs" to v.inputs.map { rgbDto(it) },
+    "outputs" to v.outputs.map { rgbDto(it) },
+    "totalInputSat" to v.totalInputSat.toString(),
+    "totalOutputSat" to v.totalOutputSat.toString(),
+    "feeSat" to v.feeSat.toString(),
+    "signatureCount" to v.signatureCount.toDouble(),
+    "sizeVbytes" to v.sizeVbytes.toString(),
+  )
+  return result
+}
+internal fun rgbDto(v: WalletDescriptors): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "colored" to v.colored,
+    "vanilla" to v.vanilla,
+  )
+  return result
+}
+internal fun rgbDto(v: WitnessWithoutProof): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid,
+    "details" to v.details,
+  )
+  return result
+}
+internal fun rgbDto(v: SpvProofFill): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "withoutProof" to v.withoutProof.map { rgbDto(it) },
+    "rewritten" to v.rewritten,
+  )
+  return result
+}
+internal fun rgbDto(v: Opout): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "opid" to v.opid,
+    "assignmentType" to rgbEnum(v.assignmentType),
+    "index" to v.index.toDouble(),
+  )
+  return result
+}
+internal fun rgbDto(v: RgbInputInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "opout" to rgbDto(v.opout),
+    "vin" to v.vin?.let { it.toDouble() },
+    "assignment" to v.assignment?.let { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: RgbOutputInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid?.let { it },
+    "vout" to v.vout?.let { it.toDouble() },
+    "blinding" to v.blinding?.let { it.toString() },
+    "assignment" to rgbDto(v.assignment),
+    "isConcealed" to v.isConcealed,
+    "recipientId" to v.recipientId?.let { it },
+    "isTerminal" to v.isTerminal?.let { it },
+  )
+  return result
+}
+internal fun rgbDto(v: RgbTransitionInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "type" to rgbEnum(v.type),
+    "opid" to v.opid,
+    "inputs" to v.inputs.map { rgbDto(it) },
+    "outputs" to v.outputs.map { rgbDto(it) },
+    "globals" to v.globals.map { rgbDto(it) },
+    "metadata" to v.metadata.map { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: RgbOperationInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "assetId" to v.assetId,
+    "committedTransitionCount" to v.committedTransitionCount.toDouble(),
+    "committedInputCount" to v.committedInputCount.toDouble(),
+    "transitions" to v.transitions.map { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: RgbInspection): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid,
+    "closeMethod" to rgbEnum(v.closeMethod),
+    "commitmentHex" to v.commitmentHex,
+    "operations" to v.operations.map { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: RgbMediaInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "digest" to v.digest,
+    "mime" to v.mime,
+  )
+  return result
+}
+internal fun rgbDto(v: RgbEvmContractInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "chainId" to v.chainId.toString(),
+    "address" to v.address,
+  )
+  return result
+}
+internal fun rgbDto(v: RgbGenesisInfo): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "chainNet" to v.chainNet,
+    "timestamp" to v.timestamp.toString(),
+    "issuer" to v.issuer,
+    "name" to v.name,
+    "ticker" to v.ticker?.let { it },
+    "details" to v.details?.let { it },
+    "precision" to v.precision.toDouble(),
+    "issuedSupply" to v.issuedSupply?.let { it.toString() },
+    "maxSupply" to v.maxSupply?.let { it.toString() },
+    "linkedFromContract" to v.linkedFromContract?.let { it },
+    "bridgeLocation" to v.bridgeLocation?.let { rgbDto(it) },
+    "rejectList" to v.rejectList?.let { rgbDto(it) },
+    "media" to v.media.map { rgbDto(it) },
+    "outputs" to v.outputs.map { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: ConsignmentInspection): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "consignmentId" to v.consignmentId,
+    "version" to v.version.toDouble(),
+    "isTransfer" to v.isTransfer,
+    "assetId" to v.assetId,
+    "assetSchema" to rgbEnum(v.assetSchema),
+    "genesis" to rgbDto(v.genesis),
+    "witnesses" to v.witnesses.map { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: ValidatedWitness): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "txid" to v.txid,
+    "status" to rgbDto(v.status),
+    "fromConsignment" to v.fromConsignment,
+  )
+  return result
+}
+internal fun rgbDto(v: ConsignmentValidation): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "consignmentId" to v.consignmentId,
+    "isTransfer" to v.isTransfer,
+    "assetId" to v.assetId,
+    "assetSchema" to rgbEnum(v.assetSchema),
+    "safeHeight" to v.safeHeight?.let { it.toDouble() },
+    "witnesses" to v.witnesses.map { rgbDto(it) },
+    "warnings" to v.warnings.map { rgbDto(it) },
+    "inspection" to v.inspection?.let { rgbDto(it) },
+  )
+  return result
+}
+internal fun rgbDto(v: LinkBeginResult): Map<String, Any?> {
+  val result = mutableMapOf<String, Any?>(
+    "psbt" to v.psbt,
+    "batchTransferIdx" to v.batchTransferIdx?.let { it.toDouble() },
+  )
   return result
 }
 internal fun rgbDto(v: AssetNia): Map<String, Any?> {

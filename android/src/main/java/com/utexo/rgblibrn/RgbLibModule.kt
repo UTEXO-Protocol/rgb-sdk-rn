@@ -72,7 +72,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun sendBtc(handle: String, address: String, amount: String, feeRate: String, skipSync: Boolean, promise: Promise) = invoke("sendBtc", mapOf("handle" to handle, "address" to address, "amount" to amount, "feeRate" to feeRate, "skipSync" to skipSync), promise)
 
-  override fun receive(handle: String, witness: Boolean, assetId: String?, amount: String?, expirationTimestamp: String, transportEndpoints: ReadableArray, minConfirmations: Double, assignmentKind: String?, promise: Promise) = invoke("receive", mapOf("handle" to handle, "witness" to witness, "assetId" to assetId, "amount" to amount, "expirationTimestamp" to expirationTimestamp, "transportEndpoints" to transportEndpoints.toArrayList(), "minConfirmations" to minConfirmations, "assignmentKind" to assignmentKind), promise)
+  override fun receive(handle: String, witness: Boolean, assetId: String?, amount: String?, expirationTimestamp: String, transportEndpoints: ReadableArray, minConfirmations: Double, assignmentKind: String?, receiveAmountPolicy: String, encryption: String?, quota: Double?, address: String?, promise: Promise) = invoke("receive", mapOf("handle" to handle, "witness" to witness, "assetId" to assetId, "amount" to amount, "expirationTimestamp" to expirationTimestamp, "transportEndpoints" to transportEndpoints.toArrayList(), "minConfirmations" to minConfirmations, "assignmentKind" to assignmentKind, "receiveAmountPolicy" to receiveAmountPolicy, "encryption" to encryption, "quota" to quota, "address" to address), promise)
 
   override fun decodeInvoice(handle: String, invoice: String, promise: Promise) = invoke("decodeInvoice", mapOf("handle" to handle, "invoice" to invoice), promise)
 
@@ -128,6 +128,10 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun drainTo(handle: String, address: String, feeRate: String, promise: Promise) = invoke("drainTo", mapOf("handle" to handle, "address" to address, "feeRate" to feeRate), promise)
 
+  override fun exportContract(handle: String, assetId: String, promise: Promise) = invoke("exportContract", mapOf("handle" to handle, "assetId" to assetId), promise)
+
+  override fun importContract(handle: String, contract: String, media: ReadableArray, promise: Promise) = invoke("importContract", mapOf("handle" to handle, "contract" to contract, "media" to media.toArrayList()), promise)
+
   override fun checkIndexerUrl(handle: String, indexerUrl: String, promise: Promise) = invoke("checkIndexerUrl", mapOf("handle" to handle, "indexerUrl" to indexerUrl), promise)
 
   override fun sync(handle: String, promise: Promise) = invoke("sync", mapOf("handle" to handle), promise)
@@ -147,5 +151,33 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
   override fun setVssState(handle: String, state: String, promise: Promise) = invoke("setVssState", mapOf("handle" to handle, "state" to state), promise)
 
   override fun restoreBackupBytes(backupBase64: String, password: String, dataDir: String, replaceFingerprint: String?, vssState: String?, keepReplaced: Boolean, promise: Promise) = invoke("restoreBackupBytes", mapOf("backupBase64" to backupBase64, "password" to password, "dataDir" to dataDir, "replaceFingerprint" to replaceFingerprint, "vssState" to vssState, "keepReplaced" to keepReplaced), promise)
+
+  override fun inspectConsignment(consignment: String, bundleFilter: String, witnessTxid: String?, promise: Promise) = invoke("inspectConsignment", mapOf("consignment" to consignment, "bundleFilter" to bundleFilter, "witnessTxid" to witnessTxid), promise)
+
+  override fun validateConsignment(consignment: String, network: String, indexerKind: String, indexerUrl: String, username: String?, password: String?, cookieFile: String?, evmChainIds: ReadableArray, evmRpcUrls: ReadableArray, minConfirmations: Double?, txid: String?, expectedAssetId: String?, inspect: String?, inspectWitnessTxid: String?, promise: Promise) = invoke("validateConsignment", mapOf("consignment" to consignment, "network" to network, "indexerKind" to indexerKind, "indexerUrl" to indexerUrl, "username" to username, "password" to password, "cookieFile" to cookieFile, "evmChainIds" to evmChainIds.toArrayList(), "evmRpcUrls" to evmRpcUrls.toArrayList(), "minConfirmations" to minConfirmations, "txid" to txid, "expectedAssetId" to expectedAssetId, "inspect" to inspect, "inspectWitnessTxid" to inspectWitnessTxid), promise)
+
+  override fun fillSpvProofs(consignment: String, indexerKind: String, indexerUrl: String, username: String?, password: String?, cookieFile: String?, promise: Promise) = invoke("fillSpvProofs", mapOf("consignment" to consignment, "indexerKind" to indexerKind, "indexerUrl" to indexerUrl, "username" to username, "password" to password, "cookieFile" to cookieFile), promise)
+
+  override fun provideOutOfBandAck(handle: String, recipientId: String, promise: Promise) = invoke("provideOutOfBandAck", mapOf("handle" to handle, "recipientId" to recipientId), promise)
+
+  override fun provideOutOfBandConsignment(handle: String, consignment: String, media: ReadableArray, promise: Promise) = invoke("provideOutOfBandConsignment", mapOf("handle" to handle, "consignment" to consignment, "media" to media.toArrayList()), promise)
+
+  override fun issueAssetBfa(handle: String, ticker: String, name: String, precision: Double, mintRights: Double, chainId: String, contractAddress: String, rejectListAddress: String?, linkRight: Boolean, linkedFromContract: String?, skipContractChecks: Boolean, promise: Promise) = invoke("issueAssetBfa", mapOf("handle" to handle, "ticker" to ticker, "name" to name, "precision" to precision, "mintRights" to mintRights, "chainId" to chainId, "contractAddress" to contractAddress, "rejectListAddress" to rejectListAddress, "linkRight" to linkRight, "linkedFromContract" to linkedFromContract, "skipContractChecks" to skipContractChecks), promise)
+
+  override fun inspectPsbt(handle: String, psbt: String, promise: Promise) = invoke("inspectPsbt", mapOf("handle" to handle, "psbt" to psbt), promise)
+
+  override fun getDescriptors(handle: String, promise: Promise) = invoke("getDescriptors", mapOf("handle" to handle), promise)
+
+  override fun drainToBegin(handle: String, address: String, feeRate: String, promise: Promise) = invoke("drainToBegin", mapOf("handle" to handle, "address" to address, "feeRate" to feeRate), promise)
+
+  override fun drainToEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("drainToEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
+
+  override fun link(handle: String, assetId: String, linkedToContract: String, feeRate: String, minConfirmations: Double, skipContractChecks: Boolean, promise: Promise) = invoke("link", mapOf("handle" to handle, "assetId" to assetId, "linkedToContract" to linkedToContract, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "skipContractChecks" to skipContractChecks), promise)
+
+  override fun linkBegin(handle: String, assetId: String, linkedToContract: String, feeRate: String, minConfirmations: Double, skipContractChecks: Boolean, promise: Promise) = invoke("linkBegin", mapOf("handle" to handle, "assetId" to assetId, "linkedToContract" to linkedToContract, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "skipContractChecks" to skipContractChecks), promise)
+
+  override fun linkEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("linkEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
+
+  override fun sendBtcDryRun(handle: String, address: String, amount: String, feeRate: String, promise: Promise) = invoke("sendBtcDryRun", mapOf("handle" to handle, "address" to address, "amount" to amount, "feeRate" to feeRate), promise)
   companion object { const val NAME = "RgbLib" }
 }

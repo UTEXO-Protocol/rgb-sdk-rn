@@ -27,6 +27,12 @@ import { decodeNativeBase64 } from '../lib/module/wallet/rgb-lib/base64.js';
 import { toBackendError } from '../lib/module/wallet/rgb-lib/errors.js';
 import { assertRuntime } from '../lib/module/wallet/rgb-lib/native.js';
 import {
+  checkProxyUrlWith,
+  fillSpvProofsWith,
+  inspectConsignmentWith,
+  validateConsignmentWith,
+} from '../lib/module/wallet/rgb-lib/consignment.js';
+import {
   DEFAULT_INDEXER_URLS,
   DEFAULT_TRANSPORT_ENDPOINTS,
   getNetworkDefaults,
@@ -116,6 +122,13 @@ function fixture(overrides = {}) {
     },
     async createUtxos() {
       return 3;
+    },
+    // A send first reads the invoice's transport endpoints (out of band or not).
+    async decodeInvoice() {
+      return {
+        ...nativeInvoice('regtest'),
+        transportEndpoints: ['rpc://proxy'],
+      };
     },
     async send(...args) {
       calls.push(['send', ...args]);
@@ -1188,10 +1201,19 @@ test('native failures report the public operation, not the bridge method', async
     wallet.decodeRGBInvoice({ invoice: 'rgb:x' }),
     publicError('INVALID_PARAMS', 'decodeRGBInvoice')
   );
+  // The send reads the invoice first: an invalid one never reaches send.
   await assert.rejects(
     wallet.onchainSend({ invoice: 'rgb:x' }),
+    publicError('INVALID_PARAMS', 'onchainSend')
+  );
+  const funds = fixture({ send: reject('RGB_LIB_InsufficientBitcoins') });
+  await funds.wallet.init();
+  await funds.wallet.unlock(config);
+  await assert.rejects(
+    funds.wallet.onchainSend({ invoice: 'rgb:x' }),
     publicError('INSUFFICIENT_FUNDS', 'onchainSend')
   );
+  await funds.wallet.dispose();
   await assert.rejects(
     wallet.witnessReceive({}),
     publicError('INVALID_PARAMS', 'witnessReceive')
@@ -1380,6 +1402,8 @@ test('receive converts durationSeconds to absolute Unix seconds and uses the pro
     Date.now = realNow;
   }
   const endpoints = [config.proxyEndpoint.replace('http:', 'rpc:')];
+  // receiveAmountPolicy, encryption, quota, address: rgb-lib's pre-beta.8 behaviour.
+  const defaults = ['Whatever', null, null, null];
   assert.deepEqual(received, [
     [
       'handle-1',
@@ -1390,15 +1414,129 @@ test('receive converts durationSeconds to absolute Unix seconds and uses the pro
       endpoints,
       2,
       'Fungible',
+      ...defaults,
     ],
-    ['handle-1', true, null, null, '1700086400', endpoints, 0, 'Any'],
-    ['handle-1', true, null, null, '1700000001', endpoints, 0, 'Any'],
-    ['handle-1', false, null, null, '1700086400', endpoints, 0, 'Any'],
+    [
+      'handle-1',
+      true,
+      null,
+      null,
+      '1700086400',
+      endpoints,
+      0,
+      'Any',
+      ...defaults,
+    ],
+    [
+      'handle-1',
+      true,
+      null,
+      null,
+      '1700000001',
+      endpoints,
+      0,
+      'Any',
+      ...defaults,
+    ],
+    [
+      'handle-1',
+      false,
+      null,
+      null,
+      '1700086400',
+      endpoints,
+      0,
+      'Any',
+      ...defaults,
+    ],
   ]);
   for (const durationSeconds of [0, 1.5, -1, 2 ** 32]) {
     await assert.rejects(wallet.witnessReceive({ durationSeconds }));
   }
   assert.equal(received.length, 4);
+});
+test('receive passes the beta.8 options and returns a witness receive address', async () => {
+  const received = [];
+  const { wallet } = fixture({
+    async receive(...args) {
+      received.push(args);
+      return {
+        invoice: 'rgb:invoice',
+        recipientId: 'recipient',
+        expirationTimestamp: '1700000000',
+        batchTransferIdx: 1,
+        publicKey: 'pk',
+        address: args[1] ? 'bcrt1qaddress' : null,
+      };
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  const witness = await wallet.witnessReceive({
+    amount: 5,
+    receiveAmountPolicy: 'AtLeast',
+    encryption: 'Optional',
+    quota: 3,
+    address: 'bcrt1qaddress',
+  });
+  assert.equal(witness.address, 'bcrt1qaddress');
+  const blind = await wallet.blindReceive({ quota: 2 });
+  assert.equal('address' in blind, false);
+  assert.deepEqual(
+    received.map((args) => args.slice(8)),
+    [
+      ['AtLeast', 'Optional', 3, 'bcrt1qaddress'],
+      ['Whatever', null, 2, null],
+    ]
+  );
+  for (const bad of [
+    { receiveAmountPolicy: 'Exact' },
+    { receiveAmountPolicy: 'Most', amount: 1 },
+    { encryption: 'Maybe' },
+    { quota: 0 },
+    { quota: 1.5 },
+    { address: '' },
+  ])
+    await assert.rejects(wallet.witnessReceive(bad));
+  await assert.rejects(wallet.blindReceive({ address: 'bcrt1qaddress' }));
+  assert.equal(received.length, 2);
+});
+test('exportContract and importContract move bytes through base64', async () => {
+  const imported = [];
+  const { wallet } = fixture({
+    async exportContract(handle, assetId) {
+      assert.equal(assetId, 'rgb:asset');
+      return { contract: 'AQID', media: ['BAU='] };
+    },
+    async importContract(...args) {
+      imported.push(args);
+    },
+  });
+  await wallet.init();
+  assert.deepEqual(await wallet.exportContract('rgb:asset'), {
+    contract: new Uint8Array([1, 2, 3]),
+    media: [new Uint8Array([4, 5])],
+  });
+  await wallet.importContract(new Uint8Array([1, 2, 3]), {
+    media: [new Uint8Array([4, 5])],
+  });
+  await wallet.importContract('AQID');
+  assert.deepEqual(imported, [
+    ['handle-1', 'AQID', ['BAU=']],
+    ['handle-1', 'AQID', []],
+  ]);
+  for (const [contract, options] of [
+    [new Uint8Array(), undefined],
+    ['not base64!', undefined],
+    ['AQID', { media: ['AQID'] }],
+    ['AQID', null],
+  ])
+    await assert.rejects(
+      wallet.importContract(contract, options),
+      code('INVALID_PARAMS')
+    );
+  await assert.rejects(wallet.exportContract(''), code('INVALID_PARAMS'));
+  assert.equal(imported.length, 2);
 });
 test('fee rates and amounts reject lossy inputs instead of silently rounding', () => {
   assert.equal(
@@ -2330,7 +2468,6 @@ test('rgb-lib exposes native read options, issuance, metadata and maintenance th
       nativeAsset('Uda', { ticker: 'UDA' })
     ),
     checkIndexerUrl: record('checkIndexerUrl', 'electrum'),
-    drainTo: record('drainTo', 'drain-txid'),
     deleteTransfers: record('deleteTransfers', true),
   });
   await wallet.init();
@@ -2373,10 +2510,6 @@ test('rgb-lib exposes native read options, issuance, metadata and maintenance th
   assert.deepEqual(await wallet.checkIndexerUrl('tcp://localhost:50001'), {
     indexerProtocol: 'electrum',
   });
-  assert.equal(
-    await wallet.drainTo({ address: 'bcrt1qdrain', feeRate: 3 }),
-    'drain-txid'
-  );
   assert.equal(await wallet.deleteTransfers({ batchTransferIdx: 4 }), true);
 
   const args = (name) =>
@@ -2394,7 +2527,6 @@ test('rgb-lib exposes native read options, issuance, metadata and maintenance th
   assert.deepEqual(args('issueAssetUda'), [
     ['handle-1', 'UDA', 'Uda', null, 0, null, ['/media/a.png']],
   ]);
-  assert.deepEqual(args('drainTo'), [['handle-1', 'bcrt1qdrain', '3']]);
   assert.deepEqual(args('deleteTransfers'), [['handle-1', 4, false]]);
 });
 
@@ -3455,6 +3587,71 @@ for (const [name, transfer] of [
   });
 }
 
+for (const [name, transfers, failed, expected] of [
+  [
+    'releases its inputs',
+    [
+      nativeTransfer({
+        kind: 'Send',
+        status: 'Initiated',
+        batchTransferIdx: 5,
+      }),
+    ],
+    true,
+    /its inputs were released/,
+  ],
+  [
+    'says to call failTransfers when nothing was released',
+    [
+      nativeTransfer({
+        kind: 'Send',
+        status: 'Initiated',
+        batchTransferIdx: 5,
+      }),
+    ],
+    false,
+    /failTransfers\(\{ batchTransferIdx: 5 \}\)/,
+  ],
+  [
+    'reports nothing reserved',
+    [nativeTransfer({ kind: 'Send', status: 'Failed', batchTransferIdx: 5 })],
+    undefined,
+    /nothing was reserved/,
+  ],
+]) {
+  test(`a cancelled send end is SEND_CANCELLED and ${name}`, async () => {
+    const failure = Object.assign(new Error('Send cancelled'), {
+      code: 'RGB_LIB_SendCancelled',
+    });
+    const failCalls = [];
+    const { wallet } = await beginEndWallet({
+      async sendEnd() {
+        throw failure;
+      },
+      async listTransfers() {
+        return transfers;
+      },
+      async failTransfers(...args) {
+        failCalls.push(args);
+        return failed;
+      },
+    });
+    await assert.rejects(
+      wallet.beginEnd.onchainSendEnd({ signedPsbt: BUILT.psbt }),
+      (error) =>
+        error.code === 'SEND_CANCELLED' &&
+        error.operation === 'onchainSendEnd' &&
+        error.cause?.cause === failure &&
+        expected.test(error.message)
+    );
+    assert.deepEqual(
+      failCalls,
+      failed === undefined ? [] : [['handle-1', 5, false, true]]
+    );
+    await wallet.dispose();
+  });
+}
+
 test('only CannotEndTransfer looks at the history', async () => {
   let listed = 0;
   const { wallet } = await beginEndWallet({
@@ -3912,4 +4109,809 @@ test('allowRecklessSchemas must be a boolean', () => {
         return true;
       }
     );
+});
+
+// ── rgb-lib 0.3.0-beta.8 methods of rgb-sdk-web ─────────────────────────────
+
+const receiveResult = {
+  invoice: 'rgb:invoice',
+  recipientId: 'recipient',
+  expirationTimestamp: '1700000000',
+  batchTransferIdx: 1,
+  publicKey: 'pk',
+  address: null,
+};
+
+test('an out-of-band receive needs no connection and sends no endpoint', async () => {
+  const received = [];
+  const { wallet, calls } = fixture({
+    async receive(...args) {
+      received.push(args);
+      return receiveResult;
+    },
+  });
+  await wallet.init();
+  // Regtest without online settings: any connecting call would reject.
+  await wallet.blindReceive({ outOfBand: true });
+  assert.deepEqual(received[0][5], []);
+  assert.ok(!calls.some((c) => Array.isArray(c) && c[0] === 'online'));
+  await assert.rejects(wallet.blindReceive({}), code('WALLET_OFFLINE'));
+  await assert.rejects(
+    wallet.witnessReceive({ outOfBand: true, quota: 2 }),
+    code('INVALID_PARAMS')
+  );
+  await assert.rejects(
+    wallet.witnessReceive({ outOfBand: true, address: 'bcrt1qaddress' }),
+    code('INVALID_PARAMS')
+  );
+  await assert.rejects(
+    wallet.blindReceive({ outOfBand: 'yes' }),
+    code('INVALID_PARAMS')
+  );
+  assert.equal(received.length, 1);
+});
+
+test('a send to an invoice without endpoint needs outOfBand: true', async () => {
+  let endpoints = [];
+  const { wallet, calls } = fixture({
+    async decodeInvoice() {
+      return { ...nativeInvoice('regtest'), transportEndpoints: endpoints };
+    },
+    async sendBegin(...args) {
+      calls.push(['sendBegin', ...args]);
+      return 'psbt';
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  const sends = () =>
+    calls.filter((c) => c[0] === 'send' || c[0] === 'sendBegin');
+  await assert.rejects(
+    wallet.onchainSend({ invoice: 'rgb:x', amount: 1 }),
+    publicError('UNSUPPORTED_CAPABILITY', 'onchainSend')
+  );
+  await assert.rejects(
+    wallet.beginEnd.onchainSendBegin({ invoice: 'rgb:x', amount: 1 }),
+    publicError('UNSUPPORTED_CAPABILITY', 'onchainSendBegin')
+  );
+  assert.equal(sends().length, 0);
+  await wallet.onchainSend({ invoice: 'rgb:x', amount: 1, outOfBand: true });
+  assert.equal(
+    await wallet.beginEnd.onchainSendBegin({
+      invoice: 'rgb:x',
+      amount: 1,
+      outOfBand: true,
+    }),
+    'psbt'
+  );
+  assert.equal(sends().length, 2);
+  endpoints = ['rpc://proxy'];
+  await assert.rejects(
+    wallet.onchainSend({ invoice: 'rgb:x', amount: 1, outOfBand: true }),
+    publicError('INVALID_PARAMS', 'onchainSend')
+  );
+  assert.equal(sends().length, 2);
+  await wallet.dispose();
+});
+
+test('out-of-band ACK and consignment reach rgb-lib and map their results', async () => {
+  const args = [];
+  let ack = null;
+  const { wallet } = fixture({
+    async provideOutOfBandAck(...a) {
+      args.push(['ack', ...a]);
+      return ack;
+    },
+    async provideOutOfBandConsignment(...a) {
+      args.push(['consignment', ...a]);
+      return [{ batchTransferIdx: 3, updatedStatus: 'Settled', failure: null }];
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  assert.equal(await wallet.provideOutOfBandAck('recipient'), undefined);
+  ack = { txid: 'a'.repeat(64), batchTransferIdx: 4, entropy: '1' };
+  assert.deepEqual(await wallet.provideOutOfBandAck('recipient'), {
+    txid: 'a'.repeat(64),
+    batchTransferIdx: 4,
+  });
+  assert.deepEqual(
+    await wallet.provideOutOfBandConsignment(new Uint8Array([1, 2, 3]), {
+      media: [new Uint8Array([4, 5])],
+    }),
+    { transfers: { 3: { updatedStatus: 'Settled', failure: undefined } } }
+  );
+  assert.deepEqual(args, [
+    ['ack', 'handle-1', 'recipient'],
+    ['ack', 'handle-1', 'recipient'],
+    ['consignment', 'handle-1', 'AQID', ['BAU=']],
+  ]);
+  await assert.rejects(wallet.provideOutOfBandAck(''), code('INVALID_PARAMS'));
+  await assert.rejects(
+    wallet.provideOutOfBandConsignment('not base64!'),
+    code('INVALID_PARAMS')
+  );
+  await wallet.dispose();
+});
+
+test('issueAssetBfa keeps the chain ID exact and maps the BFA', async () => {
+  const args = [];
+  const { wallet } = fixture({
+    async issueAssetBfa(...a) {
+      args.push(a);
+      return {
+        schema: 'Bfa',
+        assetId: 'rgb:bfa',
+        ticker: 'BFA',
+        name: 'Bridged',
+        details: null,
+        precision: 2,
+        issuedSupply: null,
+        initialSupply: null,
+        maxSupply: null,
+        knownCirculatingSupply: '0',
+        timestamp: '1700000000',
+        addedAt: '1700000000',
+        balance: { settled: '0', future: '0', spendable: '0' },
+        media: null,
+        token: null,
+        rejectListUrl: null,
+      };
+    },
+  });
+  await wallet.init();
+  const asset = await wallet.issueAssetBfa({
+    ticker: 'BFA',
+    name: 'Bridged',
+    precision: 2,
+    mintRights: 3,
+    chainId: 18446744073709551615n,
+    contractAddress: '0xaa',
+  });
+  assert.equal(asset.assetId, 'rgb:bfa');
+  assert.equal(asset.knownCirculatingSupply, 0);
+  assert.deepEqual(args, [
+    [
+      'handle-1',
+      'BFA',
+      'Bridged',
+      2,
+      3,
+      '18446744073709551615',
+      '0xaa',
+      null,
+      false,
+      null,
+      false,
+    ],
+  ]);
+  for (const bad of [{ mintRights: 0 }, { chainId: 0 }, { linkRight: 'no' }])
+    await assert.rejects(
+      wallet.issueAssetBfa({
+        ticker: 'BFA',
+        name: 'Bridged',
+        precision: 2,
+        mintRights: 1,
+        chainId: 1,
+        contractAddress: '0xaa',
+        ...bad,
+      })
+    );
+  assert.equal(args.length, 1);
+});
+
+test('drainWallet* needs destroyAssets: true and begin reports the txid', async () => {
+  const calls = [];
+  const { wallet } = fixture({
+    async drainTo(...a) {
+      calls.push(['drainTo', ...a]);
+      return 'f'.repeat(64);
+    },
+    async drainToBegin(...a) {
+      calls.push(['drainToBegin', ...a]);
+      return 'cHNidP8=';
+    },
+    async drainToEnd(...a) {
+      calls.push(['drainToEnd', ...a]);
+      return 'e'.repeat(64);
+    },
+    async inspectPsbt(...a) {
+      calls.push(['inspectPsbt', ...a]);
+      return {
+        txid: 'd'.repeat(64),
+        inputs: [
+          {
+            outpoint: { txid: 'c'.repeat(64), vout: 1 },
+            amountSat: '1000',
+            isMine: true,
+          },
+        ],
+        outputs: [
+          {
+            address: null,
+            scriptPubkeyHex: '6a',
+            amountSat: '0',
+            isOpReturn: true,
+            isMine: false,
+          },
+        ],
+        totalInputSat: '1000',
+        totalOutputSat: '691',
+        feeSat: '309',
+        signatureCount: 0,
+        sizeVbytes: '137',
+      };
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  await assert.rejects(
+    wallet.drainWalletTo({ address: 'bcrt1q' }),
+    code('INVALID_PARAMS')
+  );
+  await assert.rejects(
+    wallet.drainWalletBegin({ address: 'bcrt1q', destroyAssets: 'yes' }),
+    code('INVALID_PARAMS')
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(
+    await wallet.drainWalletTo({ address: 'bcrt1q', destroyAssets: true }),
+    'f'.repeat(64)
+  );
+  assert.deepEqual(
+    await wallet.drainWalletBegin({ address: 'bcrt1q', destroyAssets: true }),
+    { psbt: 'cHNidP8=', txid: 'd'.repeat(64) }
+  );
+  assert.deepEqual(await wallet.drainWalletEnd({ signedPsbt: BUILT.psbt }), {
+    txid: 'e'.repeat(64),
+  });
+  assert.deepEqual(await wallet.inspectPsbt('cHNidP8='), {
+    txid: 'd'.repeat(64),
+    inputs: [
+      {
+        outpoint: { txid: 'c'.repeat(64), vout: 1 },
+        amountSat: 1000,
+        isMine: true,
+      },
+    ],
+    outputs: [
+      {
+        address: undefined,
+        scriptPubkeyHex: '6a',
+        amountSat: 0,
+        isOpReturn: true,
+        isMine: false,
+      },
+    ],
+    totalInputSat: 1000,
+    totalOutputSat: 691,
+    feeSat: 309,
+    signatureCount: 0,
+    sizeVbytes: 137,
+  });
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ['drainTo', 'drainToBegin', 'inspectPsbt', 'drainToEnd', 'inspectPsbt']
+  );
+  await wallet.dispose();
+});
+
+test('link, linkBegin and linkEnd pass their arguments and map results', async () => {
+  const calls = [];
+  const operation = { txid: 'b'.repeat(64), batchTransferIdx: 5, entropy: '2' };
+  const { wallet } = fixture({
+    async link(...a) {
+      calls.push(['link', ...a]);
+      return operation;
+    },
+    async linkBegin(...a) {
+      calls.push(['linkBegin', ...a]);
+      return { psbt: 'cHNidP8=', batchTransferIdx: 6 };
+    },
+    async linkEnd(...a) {
+      calls.push(['linkEnd', ...a]);
+      return operation;
+    },
+    async inspectPsbt() {
+      return {
+        txid: 'a'.repeat(64),
+        inputs: [],
+        outputs: [],
+        totalInputSat: '0',
+        totalOutputSat: '0',
+        feeSat: '0',
+        signatureCount: 0,
+        sizeVbytes: '0',
+      };
+    },
+    async getDescriptors() {
+      return { colored: 'tr(colored)', vanilla: 'tr(vanilla)' };
+    },
+    async deleteTransfers(...a) {
+      calls.push(['deleteTransfers', ...a]);
+      return true;
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  const link = {
+    assetId: 'rgb:ifa',
+    linkedToContract: 'rgb:other',
+    feeRate: 2,
+  };
+  assert.deepEqual(await wallet.link(link), {
+    txid: 'b'.repeat(64),
+    batchTransferIdx: 5,
+  });
+  assert.deepEqual(
+    await wallet.linkBegin({ ...link, skipContractChecks: true }),
+    {
+      psbt: 'cHNidP8=',
+      txid: 'a'.repeat(64),
+      batchTransferIdx: 6,
+    }
+  );
+  await wallet.linkEnd({ signedPsbt: BUILT.psbt });
+  assert.deepEqual(await wallet.getDescriptors(), {
+    colored: 'tr(colored)',
+    vanilla: 'tr(vanilla)',
+  });
+  assert.equal(
+    await wallet.deleteFailedTransfers({ batchTransferIdx: 2 }),
+    true
+  );
+  assert.deepEqual(calls, [
+    ['link', 'handle-1', 'rgb:ifa', 'rgb:other', '2', 1, false],
+    ['linkBegin', 'handle-1', 'rgb:ifa', 'rgb:other', '2', 1, true],
+    ['linkEnd', 'handle-1', BUILT.psbt],
+    ['deleteTransfers', 'handle-1', 2, false],
+  ]);
+  await assert.rejects(
+    wallet.link({ ...link, linkedToContract: '' }),
+    code('INVALID_PARAMS')
+  );
+  await wallet.dispose();
+});
+
+const nativeOutput = {
+  txid: null,
+  vout: null,
+  blinding: null,
+  assignment: { type: 'Fungible', amount: '5' },
+  isConcealed: true,
+  recipientId: 'utxob:recipient',
+  isTerminal: true,
+};
+const nativeInspection = {
+  consignmentId: 'consignment',
+  version: 1,
+  isTransfer: true,
+  assetId: 'rgb:bfa',
+  assetSchema: 'Bfa',
+  genesis: {
+    chainNet: 'bcrt',
+    timestamp: '1700000000',
+    issuer: 'issuer',
+    name: 'Bridged',
+    ticker: 'BFA',
+    details: null,
+    precision: 2,
+    issuedSupply: null,
+    maxSupply: null,
+    linkedFromContract: null,
+    bridgeLocation: {
+      type: 'Evm',
+      url: null,
+      contract: { chainId: '18446744073709551615', address: '0xaa' },
+    },
+    rejectList: { type: 'Url', url: 'https://reject', contract: null },
+    media: [{ digest: 'ab', mime: 'image/png' }],
+    outputs: [],
+  },
+  witnesses: [
+    {
+      txid: 'c'.repeat(64),
+      closeMethod: 'OpretFirst',
+      commitmentHex: '00',
+      operations: [
+        {
+          assetId: 'rgb:bfa',
+          committedTransitionCount: 1,
+          committedInputCount: 1,
+          transitions: [
+            {
+              type: 'Mint',
+              opid: 'opid',
+              inputs: [
+                {
+                  opout: {
+                    opid: 'genesis',
+                    assignmentType: 'MintRight',
+                    index: 0,
+                  },
+                  vin: null,
+                  assignment: null,
+                },
+              ],
+              outputs: [nativeOutput],
+              globals: [
+                { type: 'IssuedSupply', value: '18446744073709551615' },
+              ],
+              metadata: [{ type: 'BeforeBlock', value: '900' }],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+const staticBinding = (overrides) => () => ({
+  async getRuntimeInfo() {
+    return runtime;
+  },
+  ...overrides,
+});
+
+test('inspectConsignment maps the inspection exactly, without a wallet', async () => {
+  const args = [];
+  const binding = staticBinding({
+    async inspectConsignment(...a) {
+      args.push(a);
+      return nativeInspection;
+    },
+  });
+  const result = await inspectConsignmentWith(
+    new Uint8Array([1, 2, 3]),
+    undefined,
+    binding
+  );
+  await inspectConsignmentWith(
+    'AQID',
+    { bundleFilter: { witness: 'C'.repeat(64) } },
+    binding
+  );
+  await inspectConsignmentWith('AQID', { bundleFilter: 'all' }, binding);
+  assert.deepEqual(args, [
+    ['AQID', 'Terminals', null],
+    ['AQID', 'Witness', 'c'.repeat(64)],
+    ['AQID', 'All', null],
+  ]);
+  assert.deepEqual(result.genesis.bridgeLocation, {
+    type: 'Evm',
+    contract: { chainId: '18446744073709551615', address: '0xaa' },
+  });
+  assert.deepEqual(result.genesis.rejectList, {
+    type: 'Url',
+    url: 'https://reject',
+  });
+  assert.equal(result.genesis.timestamp, 1700000000);
+  const transition = result.witnesses[0].operations[0].transitions[0];
+  assert.deepEqual(transition.globals, [
+    { type: 'IssuedSupply', value: '18446744073709551615' },
+  ]);
+  assert.deepEqual(transition.inputs, [
+    {
+      opout: { opid: 'genesis', assignmentType: 'MintRight', index: 0 },
+      vin: undefined,
+      assignment: undefined,
+    },
+  ]);
+  assert.equal(transition.outputs[0].recipientId, 'utxob:recipient');
+  assert.equal(transition.outputs[0].txid, undefined);
+  for (const [data, options] of [
+    [new Uint8Array(), undefined],
+    ['AQID', { bundleFilter: 'some' }],
+    ['AQID', { bundleFilter: { witness: 'x' } }],
+  ])
+    await assert.rejects(
+      inspectConsignmentWith(data, options, binding),
+      publicError('INVALID_PARAMS', 'inspectConsignment')
+    );
+  assert.equal(args.length, 3);
+  await assert.rejects(
+    inspectConsignmentWith(
+      'AQID',
+      undefined,
+      staticBinding({
+        async inspectConsignment() {
+          throw Object.assign(new Error('InvalidConsignment'), {
+            code: 'RGB_LIB_InvalidConsignment',
+          });
+        },
+      })
+    ),
+    publicError('INVALID_PARAMS', 'inspectConsignment')
+  );
+});
+
+test('validateConsignment resolves invalid consignments as valid: false', async () => {
+  const args = [];
+  let failure = null;
+  const binding = staticBinding({
+    async validateConsignment(...a) {
+      args.push(a);
+      if (failure)
+        throw Object.assign(new Error('expected rgb:a, got rgb:b'), {
+          code: failure,
+        });
+      return {
+        consignmentId: 'consignment',
+        isTransfer: true,
+        assetId: 'rgb:bfa',
+        assetSchema: 'Bfa',
+        safeHeight: 100,
+        witnesses: [
+          {
+            txid: 'c'.repeat(64),
+            status: {
+              type: 'Mined',
+              height: 90,
+              timestamp: '1700000000',
+              blockHash: null,
+            },
+            fromConsignment: false,
+          },
+          {
+            txid: 'd'.repeat(64),
+            status: {
+              type: 'Tentative',
+              height: null,
+              timestamp: null,
+              blockHash: null,
+            },
+            fromConsignment: true,
+          },
+        ],
+        warnings: [
+          {
+            type: 'UnsafeHistory',
+            txids: ['d'.repeat(64)],
+            bundleId: null,
+            txid: null,
+            details: null,
+          },
+          {
+            type: 'Other',
+            txids: [],
+            bundleId: null,
+            txid: null,
+            details: 'note',
+          },
+        ],
+        inspection: nativeInspection,
+      };
+    },
+  });
+  const valid = await validateConsignmentWith(
+    'AQID',
+    {
+      network: 'signet',
+      evmRpcUrls: { 1: 'https://evm' },
+      minConfirmations: 6,
+      txid: 'D'.repeat(64),
+      expectedAssetId: 'rgb:bfa',
+      inspect: 'all',
+    },
+    binding
+  );
+  assert.equal(valid.valid, true);
+  assert.deepEqual(
+    valid.witnesses.map((w) => w.status),
+    [
+      {
+        type: 'mined',
+        height: 90,
+        timestamp: 1700000000,
+        blockHash: undefined,
+      },
+      { type: 'tentative' },
+    ]
+  );
+  assert.deepEqual(valid.warnings, [
+    { type: 'unsafeHistory', txids: ['d'.repeat(64)] },
+    { type: 'other', details: 'note' },
+  ]);
+  assert.equal(valid.inspection.assetId, 'rgb:bfa');
+  const signetIndexer = getNetworkDefaults('signet').indexerUrl;
+  assert.deepEqual(args[0], [
+    'AQID',
+    'signet',
+    /^(ssl|tcp):/.test(signetIndexer) ? 'electrum' : 'esplora',
+    signetIndexer,
+    null,
+    null,
+    null,
+    ['1'],
+    ['https://evm'],
+    6,
+    'd'.repeat(64),
+    'rgb:bfa',
+    'All',
+    null,
+  ]);
+  for (const [code_, error] of [
+    ['RGB_LIB_AssetIdMismatch', 'asset_mismatch'],
+    ['RGB_LIB_ConsignmentValidationFailed', 'invalid'],
+    ['RGB_LIB_ConsignmentRejected', 'rejected'],
+    ['RGB_LIB_MintLockNotFound', 'mint_unconfirmed'],
+    ['RGB_LIB_OffchainTxidNotFound', 'txid_not_found'],
+  ]) {
+    failure = code_;
+    assert.deepEqual(
+      await validateConsignmentWith('AQID', { network: 'signet' }, binding),
+      { valid: false, error, details: 'expected rgb:a, got rgb:b' }
+    );
+  }
+  failure = 'RGB_LIB_InvalidIndexer';
+  await assert.rejects(
+    validateConsignmentWith('AQID', { network: 'signet' }, binding),
+    publicError('INVALID_PARAMS', 'validateConsignment')
+  );
+  const before = args.length;
+  for (const p of [
+    { network: 'regtest' },
+    { network: 'signet', evmRpcUrls: { 0: 'https://evm' } },
+    { network: 'signet', minConfirmations: 256 },
+    { network: 'signet', txid: 'x' },
+  ])
+    await assert.rejects(validateConsignmentWith('AQID', p, binding));
+  await validateConsignmentWith(
+    'AQID',
+    { network: 'regtest', indexerUrl: 'tcp://localhost:50001' },
+    binding
+  ).catch(() => undefined);
+  assert.equal(args.length, before + 1);
+  assert.deepEqual(args.at(-1).slice(1, 4), [
+    'regtest',
+    'electrum',
+    'tcp://localhost:50001',
+  ]);
+});
+
+test('fillSpvProofs returns the rewritten consignment only when one was added', async () => {
+  let rewritten = null;
+  const binding = staticBinding({
+    async fillSpvProofs(...a) {
+      assert.deepEqual(a, [
+        'AQID',
+        'esplora',
+        'http://localhost:3000',
+        null,
+        null,
+        null,
+      ]);
+      return {
+        consignment: rewritten,
+        withoutProof: [{ txid: 'a'.repeat(64), details: 'none' }],
+      };
+    },
+  });
+  const p = { network: 'regtest', indexerUrl: 'http://localhost:3000' };
+  assert.deepEqual(await fillSpvProofsWith('AQID', p, binding), {
+    withoutProof: [{ txid: 'a'.repeat(64), details: 'none' }],
+    consignment: undefined,
+  });
+  rewritten = 'BAU=';
+  assert.deepEqual(
+    (await fillSpvProofsWith('AQID', p, binding)).consignment,
+    new Uint8Array([4, 5])
+  );
+});
+
+test('checkProxyUrl asks server.info and checks the protocol version', async () => {
+  const requests = [];
+  let reply;
+  const fetchImpl = async (url, init) => {
+    requests.push([url, JSON.parse(init.body)]);
+    if (reply instanceof Error) throw reply;
+    return { json: async () => reply };
+  };
+  reply = { jsonrpc: '2.0', id: null, result: { protocol_version: '1.0' } };
+  await checkProxyUrlWith('rpcs://proxy.example/json-rpc', fetchImpl);
+  assert.deepEqual(requests[0], [
+    'https://proxy.example/json-rpc',
+    { method: 'server.info', jsonrpc: '2.0', id: null },
+  ]);
+  reply = { jsonrpc: '2.0', id: null, result: { protocol_version: '0.2' } };
+  await assert.rejects(
+    checkProxyUrlWith('http://proxy.example', fetchImpl),
+    publicError('INVALID_PARAMS', 'checkProxyUrl')
+  );
+  reply = { jsonrpc: '2.0', id: null, error: { code: -1, message: 'down' } };
+  await assert.rejects(
+    checkProxyUrlWith('http://proxy.example', fetchImpl),
+    publicError('NATIVE_ERROR', 'checkProxyUrl')
+  );
+  reply = new Error('offline');
+  await assert.rejects(
+    checkProxyUrlWith('http://proxy.example', fetchImpl),
+    publicError('NATIVE_ERROR', 'checkProxyUrl')
+  );
+  await assert.rejects(
+    checkProxyUrlWith('ftp://proxy.example', fetchImpl),
+    publicError('INVALID_CONFIG', 'checkProxyUrl')
+  );
+  assert.equal(requests.length, 4);
+});
+
+test('drainTo sends the whole vanilla balance with no change and never rgb-lib drainTo', async () => {
+  // A wallet with 10000 vanilla sats; spending them all costs 290 sats. Like
+  // BDK, the PSBT has change (less 40 sats for its output) only when the
+  // excess is above dust (330).
+  let available = 10000n;
+  const calls = [];
+  const { wallet } = fixture({
+    async drainTo() {
+      throw new Error('rgb-lib drainTo spends colored UTXOs');
+    },
+    async sendBtcDryRun(handle, address, amount, rate) {
+      calls.push(['dryRun', amount, rate]);
+      const n = BigInt(amount);
+      if (n + 290n > available)
+        return {
+          psbt: null,
+          needed: String(n + 290n),
+          available: String(available),
+        };
+      return { psbt: `psbt-${amount}`, needed: null, available: null };
+    },
+    async inspectPsbt(handle, psbt) {
+      const n = BigInt(psbt.slice(5));
+      const excess = available - 290n - n;
+      const change = excess > 330n ? excess - 40n : 0n;
+      return {
+        txid: 'a'.repeat(64),
+        inputs: [],
+        outputs: [
+          {
+            address: 'bcrt1qdrain',
+            scriptPubkeyHex: '00',
+            amountSat: String(n),
+            isOpReturn: false,
+            isMine: false,
+          },
+          ...(change > 0n
+            ? [
+                {
+                  address: 'bcrt1qchange',
+                  scriptPubkeyHex: '01',
+                  amountSat: String(change),
+                  isOpReturn: false,
+                  isMine: true,
+                },
+              ]
+            : []),
+        ],
+        totalInputSat: String(available),
+        totalOutputSat: '0',
+        feeSat: '0',
+        signatureCount: 0,
+        sizeVbytes: '0',
+      };
+    },
+    async sendBtc(...args) {
+      calls.push(['sendBtc', ...args]);
+      return 'drain-txid';
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  assert.equal(
+    await wallet.drainTo({ address: 'bcrt1qdrain', feeRate: 3 }),
+    'drain-txid'
+  );
+  assert.deepEqual(calls, [
+    ['dryRun', '2100000000000000', '3'],
+    ['dryRun', '9710', '3'],
+    ['sendBtc', 'handle-1', 'bcrt1qdrain', '9710', '3', true],
+  ]);
+  calls.length = 0;
+  available = 200n;
+  await assert.rejects(
+    wallet.drainTo({ address: 'bcrt1qdrain', feeRate: 3 }),
+    publicError('INSUFFICIENT_FUNDS', 'drainTo')
+  );
+  assert.ok(!calls.some((c) => c[0] === 'sendBtc'));
+  await assert.rejects(wallet.drainTo({ address: '' }), code('INVALID_PARAMS'));
+  await wallet.dispose();
 });

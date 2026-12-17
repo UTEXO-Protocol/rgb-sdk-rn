@@ -21,12 +21,14 @@ import type {
   NativeBurnBegin,
   NativeOperation,
   NativePendingVanillaTx,
+  NativePsbtInspection,
   NativeReceive,
   NativeTransaction,
   NativeTransfer,
   NativeUnspent,
 } from '../../native/NativeRgbLib';
-import type { AssetMetadata, ListAssets } from '../types';
+import type { AssetBfa, AssetMetadata, ListAssets } from '../types';
+import type { RgbLibRnPsbtInspection } from '../wallet-api';
 import type {
   WalletAssignment,
   WalletInvoiceData,
@@ -336,7 +338,6 @@ export function assets(values: NativeAsset[]): ListAssets {
       ['Nia', 'Ifa', 'Cfa', 'Uda', 'Bfa'] as const,
       'asset schema'
     );
-    const base = baseAsset(value);
     switch (schema) {
       case 'Nia':
         result.nia.push(nia(value));
@@ -348,15 +349,7 @@ export function assets(values: NativeAsset[]): ListAssets {
         result.cfa.push(cfa(value));
         break;
       case 'Bfa':
-        result.bfa.push({
-          ...base,
-          ticker: required(value.ticker, 'ticker'),
-          knownCirculatingSupply: safeAmount(
-            required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
-            'knownCirculatingSupply'
-          ),
-          rejectListUrl: value.rejectListUrl ?? undefined,
-        });
+        result.bfa.push(bfa(value));
         break;
       case 'Uda':
         result.uda.push(uda(value));
@@ -364,6 +357,64 @@ export function assets(values: NativeAsset[]): ListAssets {
     }
   }
   return result;
+}
+export function bfa(value: NativeAsset): AssetBfa {
+  known(value.schema, ['Bfa'], 'asset schema');
+  return {
+    ...baseAsset(value),
+    ticker: required(value.ticker, 'ticker'),
+    knownCirculatingSupply: safeAmount(
+      required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
+      'knownCirculatingSupply'
+    ),
+    rejectListUrl: value.rejectListUrl ?? undefined,
+  };
+}
+/** A prepared link; rgb-lib names its batch whenever it is not a dry run. */
+export function linkBegin(value: {
+  psbt: string;
+  batchTransferIdx: number | null;
+}) {
+  const batchTransferIdx = value?.batchTransferIdx;
+  if (
+    typeof value?.psbt !== 'string' ||
+    typeof batchTransferIdx !== 'number' ||
+    !Number.isSafeInteger(batchTransferIdx) ||
+    batchTransferIdx < 0
+  ) {
+    throw new WalletBackendError(
+      'INVALID_NATIVE_RESPONSE',
+      'Invalid link begin result',
+      undefined,
+      'RGB_L1'
+    );
+  }
+  return { psbt: value.psbt, batchTransferIdx };
+}
+/** `inspectPsbt()`: amounts in sats fit a safe number. */
+export function psbtInspection(
+  value: NativePsbtInspection
+): RgbLibRnPsbtInspection {
+  return {
+    txid: value.txid,
+    inputs: value.inputs.map((i) => ({
+      outpoint: { txid: i.outpoint.txid, vout: i.outpoint.vout },
+      amountSat: safeAmount(i.amountSat, 'amountSat'),
+      isMine: i.isMine,
+    })),
+    outputs: value.outputs.map((o) => ({
+      address: o.address ?? undefined,
+      scriptPubkeyHex: o.scriptPubkeyHex,
+      amountSat: safeAmount(o.amountSat, 'amountSat'),
+      isOpReturn: o.isOpReturn,
+      isMine: o.isMine,
+    })),
+    totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
+    totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
+    feeSat: safeAmount(value.feeSat, 'feeSat'),
+    signatureCount: value.signatureCount,
+    sizeVbytes: safeAmount(value.sizeVbytes, 'sizeVbytes'),
+  };
 }
 /** Both bridges name a failed transfer `RGB_LIB_<Variant>`, as for rejections. */
 export function refreshFailure(value: { name: string; message: string }) {
@@ -428,13 +479,16 @@ export function pendingVanillaTx(
     ),
   };
 }
+/** `address` is left out when absent (a blind receive), as in rgb-sdk-web. */
 export function receive(value: NativeReceive) {
+  const { address, ...rest } = value;
   return {
-    ...value,
+    ...rest,
     expirationTimestamp: safeAmount(
       value.expirationTimestamp,
       'expirationTimestamp'
     ),
+    ...(address === null || address === undefined ? {} : { address }),
   };
 }
 export function invoice(

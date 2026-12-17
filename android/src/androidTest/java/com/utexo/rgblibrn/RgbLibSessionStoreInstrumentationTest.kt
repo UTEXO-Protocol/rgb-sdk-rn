@@ -33,7 +33,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAndroidPin() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(11, info["bridgeVersion"])
+    assertEquals(12, info["bridgeVersion"])
     assertEquals(BuildConfig.RGB_LIB_VERSION, info["version"])
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
@@ -65,7 +65,7 @@ class RgbLibSessionStoreInstrumentationTest {
       val expiry = (System.currentTimeMillis() / 1000 + 86400).toString()
       val receive = call("receive", mapOf(
         "witness" to true, "assetId" to null, "amount" to "9007199254740993", "assignmentKind" to null,
-        "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+        "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
       )) as Map<String, Any?>
       val invoice = call("decodeInvoice", mapOf("invoice" to receive["invoice"])) as Map<String, Any?>
       assertEquals("9007199254740993", (invoice["assignment"] as Map<*, *>)["amount"])
@@ -91,7 +91,7 @@ class RgbLibSessionStoreInstrumentationTest {
       val soon = (System.currentTimeMillis() / 1000 + 300).toString()
       val expiring = call("receive", mapOf(
         "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
-        "expirationTimestamp" to soon, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+        "expirationTimestamp" to soon, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
       )) as Map<String, Any?>
       assertEquals("Invoice expires too soon", rejected(mapOf("invoice" to expiring["invoice"])).message)
 
@@ -99,7 +99,7 @@ class RgbLibSessionStoreInstrumentationTest {
       val foreign = try {
         store.execute("receive", mapOf(
           "handle" to signet, "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
-          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
         )) as Map<String, Any?>
       } finally { store.execute("closeWallet", mapOf("handle" to signet)) }
       // JS maps the public "utexo" deployment to native "signet" before openWallet.
@@ -113,7 +113,7 @@ class RgbLibSessionStoreInstrumentationTest {
         assertTrue((store.execute("getAddress", mapOf("handle" to custom, "rotate" to false)) as String).startsWith("tb1"))
         val customReceive = store.execute("receive", mapOf(
           "handle" to custom, "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
-          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0
+          "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
         )) as Map<String, Any?>
         assertTrue("Custom signet invoice must use sbc", (customReceive["invoice"] as String).contains("/sbc:"))
         assertEquals("utexo", (call("decodeInvoice", mapOf("invoice" to customReceive["invoice"])) as Map<*, *>)["network"])

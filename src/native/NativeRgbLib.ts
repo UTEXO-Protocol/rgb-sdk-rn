@@ -101,6 +101,8 @@ export type NativeReceive = {
   expirationTimestamp: string;
   batchTransferIdx: number;
   publicKey: string;
+  /** A witness receive's address (for a later receive to reuse); null for a blind one. */
+  address: string | null;
 };
 export type NativeInvoice = {
   recipientId: string;
@@ -165,6 +167,123 @@ export type NativeBackupInfo = {
   required: boolean;
   /** The text of `setVssState`, or null when there is none. */
   vssState: string | null;
+};
+
+/** rgb-lib's `RgbOutputInfo`; `txid`, `vout` and `blinding` only for a revealed seal. */
+export type NativeRgbOutput = {
+  txid: string | null;
+  vout: number | null;
+  blinding: string | null;
+  assignment: NativeAssignment;
+  isConcealed: boolean;
+  recipientId: string | null;
+  isTerminal: boolean | null;
+};
+export type NativeRgbInput = {
+  opout: { opid: string; assignmentType: string; index: number };
+  vin: number | null;
+  assignment: NativeAssignment | null;
+};
+/** A `TransitionGlobal` or `TransitionMetadata`; numbers are decimal strings. */
+export type NativeTaggedValue = { type: string; value: string | null };
+export type NativeEvmContract = { chainId: string; address: string };
+/** `RgbBridgeLocationInfo` (`Evm`) or `RgbRejectListInfo` (`Url` or `Evm`). */
+export type NativeContractLocation = {
+  type: string;
+  url: string | null;
+  contract: NativeEvmContract | null;
+};
+export type NativeRgbWitness = {
+  txid: string;
+  closeMethod: string;
+  commitmentHex: string;
+  operations: {
+    assetId: string;
+    committedTransitionCount: number;
+    committedInputCount: number;
+    transitions: {
+      type: string;
+      opid: string;
+      inputs: NativeRgbInput[];
+      outputs: NativeRgbOutput[];
+      globals: NativeTaggedValue[];
+      metadata: NativeTaggedValue[];
+    }[];
+  }[];
+};
+/** rgb-lib's `ConsignmentInspection`. */
+export type NativeConsignmentInspection = {
+  consignmentId: string;
+  version: number;
+  isTransfer: boolean;
+  assetId: string;
+  assetSchema: string;
+  genesis: {
+    chainNet: string;
+    timestamp: string;
+    issuer: string;
+    name: string;
+    ticker: string | null;
+    details: string | null;
+    precision: number;
+    issuedSupply: string | null;
+    maxSupply: string | null;
+    linkedFromContract: string | null;
+    bridgeLocation: NativeContractLocation | null;
+    rejectList: NativeContractLocation | null;
+    media: { digest: string; mime: string }[];
+    outputs: NativeRgbOutput[];
+  };
+  witnesses: NativeRgbWitness[];
+};
+/** rgb-lib's `ConsignmentValidation` (a valid consignment). */
+export type NativeConsignmentValidation = {
+  consignmentId: string;
+  isTransfer: boolean;
+  assetId: string;
+  assetSchema: string;
+  safeHeight: number | null;
+  witnesses: {
+    txid: string;
+    /** `Mined` has `height`, `timestamp` and maybe `blockHash`. */
+    status: {
+      type: string;
+      height: number | null;
+      timestamp: string | null;
+      blockHash: string | null;
+    };
+    fromConsignment: boolean;
+  }[];
+  warnings: {
+    type: string;
+    txids: string[];
+    bundleId: string | null;
+    txid: string | null;
+    details: string | null;
+  }[];
+  inspection: NativeConsignmentInspection | null;
+};
+export type NativeRefreshedTransfer = {
+  batchTransferIdx: number;
+  updatedStatus: string | null;
+  failure: { name: string; message: string } | null;
+};
+/** rgb-lib's `PsbtInspection`; amounts are decimal strings. */
+export type NativePsbtInspection = {
+  txid: string;
+  inputs: { outpoint: NativeOutpoint; amountSat: string; isMine: boolean }[];
+  outputs: {
+    address: string | null;
+    scriptPubkeyHex: string;
+    amountSat: string;
+    isOpReturn: boolean;
+    isMine: boolean;
+  }[];
+  totalInputSat: string;
+  totalOutputSat: string;
+  feeSat: string;
+  signatureCount: number;
+  sizeVbytes: string;
 };
 
 export interface Spec extends TurboModule {
@@ -256,7 +375,15 @@ export interface Spec extends TurboModule {
     expirationTimestamp: string,
     transportEndpoints: string[],
     minConfirmations: number,
-    assignmentKind: string | null
+    assignmentKind: string | null,
+    /** rgb-lib `ReceiveAmountPolicy`: `Whatever`, `Exact` or `AtLeast`. */
+    receiveAmountPolicy: string,
+    /** rgb-lib `Encryption` (`Required`, `Unsupported`, `Optional`); null for its default. */
+    encryption: string | null,
+    /** How many transfers the invoice takes; null for rgb-lib's default (one). */
+    quota: number | null,
+    /** Witness receive only: the address of an earlier witness receive to reuse. */
+    address: string | null
   ): Promise<NativeReceive>;
   decodeInvoice(handle: string, invoice: string): Promise<NativeInvoice>;
   send(
@@ -390,19 +517,31 @@ export interface Spec extends TurboModule {
   refresh(
     handle: string,
     skipSync: boolean
-  ): Promise<
-    {
-      batchTransferIdx: number;
-      updatedStatus: string | null;
-      failure: { name: string; message: string } | null;
-    }[]
-  >;
+  ): Promise<NativeRefreshedTransfer[]>;
   deleteTransfers(
     handle: string,
     batchTransferIdx: number | null,
     noAssetOnly: boolean
   ): Promise<boolean>;
+  /** rgb-lib `drainTo`: spends every UTXO, colored ones included. */
   drainTo(handle: string, address: string, feeRate: string): Promise<string>;
+  /**
+   * rgb-lib `exportContract` through a private temporary directory: the
+   * contract consignment (no bundles) and the asset's media files, as base64.
+   */
+  exportContract(
+    handle: string,
+    assetId: string
+  ): Promise<{ contract: string; media: string[] }>;
+  /**
+   * rgb-lib `importContract`: the contract and media are base64; native
+   * writes them to private temporary files and always deletes them.
+   */
+  importContract(
+    handle: string,
+    contract: string,
+    media: string[]
+  ): Promise<void>;
   /** Resolves the indexer protocol: `electrum`, `esplora` or `bitcoind`. */
   checkIndexerUrl(handle: string, indexerUrl: string): Promise<string>;
   sync(handle: string): Promise<void>;
@@ -449,6 +588,120 @@ export interface Spec extends TurboModule {
     vssState: string | null,
     keepReplaced: boolean
   ): Promise<void>;
+  // ── rgb-lib 0.3.0-beta.8; appended, positions are the ABI ──
+  /**
+   * rgb-lib `inspectConsignment`, without a wallet: the consignment is base64
+   * (a private temporary file natively). `bundleFilter` is `All`, `Terminals`
+   * or `Witness` with `witnessTxid`.
+   */
+  inspectConsignment(
+    consignment: string,
+    bundleFilter: string,
+    witnessTxid: string | null
+  ): Promise<NativeConsignmentInspection>;
+  /**
+   * rgb-lib `validateConsignment`, without a wallet. The indexer is as in
+   * `goOnline`; EVM RPC URLs are keyed by decimal chain ID (parallel
+   * arrays). `inspect` is a bundle filter as in `inspectConsignment`, or null.
+   * A consignment that is not valid rejects with its rgb-lib error.
+   */
+  validateConsignment(
+    consignment: string,
+    network: string,
+    indexerKind: string,
+    indexerUrl: string,
+    username: string | null,
+    password: string | null,
+    cookieFile: string | null,
+    evmChainIds: string[],
+    evmRpcUrls: string[],
+    minConfirmations: number | null,
+    txid: string | null,
+    expectedAssetId: string | null,
+    inspect: string | null,
+    inspectWitnessTxid: string | null
+  ): Promise<NativeConsignmentValidation>;
+  /**
+   * rgb-lib `fillSpvProofs`, without a wallet. `consignment` in the result is
+   * the rewritten consignment (base64) when a proof was added, else null.
+   */
+  fillSpvProofs(
+    consignment: string,
+    indexerKind: string,
+    indexerUrl: string,
+    username: string | null,
+    password: string | null,
+    cookieFile: string | null
+  ): Promise<{
+    consignment: string | null;
+    withoutProof: { txid: string; details: string }[];
+  }>;
+  /** Sender side of an out-of-band send; null until the batch is complete. */
+  provideOutOfBandAck(
+    handle: string,
+    recipientId: string
+  ): Promise<NativeOperation | null>;
+  /** Receiver side: the consignment and media are base64 (temporary files natively). */
+  provideOutOfBandConsignment(
+    handle: string,
+    consignment: string,
+    media: string[]
+  ): Promise<NativeRefreshedTransfer[]>;
+  issueAssetBfa(
+    handle: string,
+    ticker: string,
+    name: string,
+    precision: number,
+    mintRights: number,
+    chainId: string,
+    contractAddress: string,
+    rejectListAddress: string | null,
+    linkRight: boolean,
+    linkedFromContract: string | null,
+    skipContractChecks: boolean
+  ): Promise<NativeAsset>;
+  inspectPsbt(handle: string, psbt: string): Promise<NativePsbtInspection>;
+  getDescriptors(handle: string): Promise<{ colored: string; vanilla: string }>;
+  /** rgb-lib `drainToBegin` (reserves the inputs); spends colored UTXOs too. */
+  drainToBegin(
+    handle: string,
+    address: string,
+    feeRate: string
+  ): Promise<string>;
+  drainToEnd(handle: string, signedPsbt: string): Promise<string>;
+  link(
+    handle: string,
+    assetId: string,
+    linkedToContract: string,
+    feeRate: string,
+    minConfirmations: number,
+    skipContractChecks: boolean
+  ): Promise<NativeOperation>;
+  linkBegin(
+    handle: string,
+    assetId: string,
+    linkedToContract: string,
+    feeRate: string,
+    minConfirmations: number,
+    skipContractChecks: boolean
+  ): Promise<{ psbt: string; batchTransferIdx: number | null }>;
+  linkEnd(handle: string, signedPsbt: string): Promise<NativeOperation>;
+  /**
+   * rgb-lib `sendBtcBegin` as a dry run (vanilla UTXOs only, nothing
+   * reserved; it syncs the vanilla keychain). Resolves with the PSBT, or,
+   * when the vanilla UTXOs do not cover `amount` and the fee, with rgb-lib's
+   * `InsufficientBitcoins` `needed` and `available` (decimal strings).
+   */
+  sendBtcDryRun(
+    handle: string,
+    address: string,
+    amount: string,
+    feeRate: string
+  ): Promise<{
+    psbt: string | null;
+    needed: string | null;
+    available: string | null;
+  }>;
 }
 
 // Looked up without throwing: a missing native module is reported when a wallet

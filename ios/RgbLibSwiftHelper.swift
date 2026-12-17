@@ -73,13 +73,29 @@ private func rgbReceiveAssignment(_ kind: String?, _ amount: UInt64?) throws -> 
   default: throw rgbInvalid("Unknown assignment kind")
   }
 }
-/// Provenance of the linked RGBLib framework, copied from the release's
-/// version.json by scripts/setup-rgb-lib-bindings.mjs. Empty when missing.
+/// Provenance of the linked RGBLib framework (the pin's version and rgb-lib
+/// commit), written by scripts/setup-rgb-lib-bindings.mjs. Empty when missing.
 private func rgbArtifactInfo() -> [String: Any] {
-  guard let url = Bundle(for: RGBLib.Wallet.self).url(forResource: "rgb-lib-bfa-version", withExtension: "json"),
+  guard let url = Bundle(for: RGBLib.Wallet.self).url(forResource: "rgb-lib-version", withExtension: "json"),
         let data = try? Data(contentsOf: url),
         let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [:] }
   return info
+}
+private func rgbReceiveAmountPolicy(_ name: String) throws -> RGBLib.ReceiveAmountPolicy {
+  switch name {
+  case "Whatever": return .whatever
+  case "Exact": return .exact
+  case "AtLeast": return .atLeast
+  default: throw rgbInvalid("Unknown receiveAmountPolicy")
+  }
+}
+private func rgbEncryption(_ name: String) throws -> RGBLib.Encryption {
+  switch name {
+  case "Required": return .required
+  case "Unsupported": return .unsupported
+  case "Optional": return .optional
+  default: throw rgbInvalid("Unknown encryption")
+  }
 }
 private func rgbNetworkFromName(_ name: String) throws -> RGBLib.BitcoinNetwork {
   switch name {
@@ -241,7 +257,8 @@ public final class RgbLibSwiftHelper: NSObject {
       let wallet: RGBLib.Wallet
       do {
         wallet = try RGBLib.Wallet(
-          walletData: RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: rgbNetworkFromName(net), databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless),
+          // No rgb-lib address reuse (recorded at creation): `reuseAddresses` is the SDK's cached address.
+          walletData: RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: rgbNetworkFromName(net), databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless, addressReuseVanilla: false, addressReuseColoredAuto: false),
           keys: RGBLib.SinglesigKeys(accountXpubVanilla: keys.vanilla, accountXpubColored: keys.colored, vanillaKeychain: nil, masterFingerprint: keys.fingerprint, mnemonic: mnemonic, witnessVersion: witness)
         )
       } catch {
@@ -456,6 +473,128 @@ public final class RgbLibSwiftHelper: NSObject {
       try restore(backupPath: file.path, password: p.string("password"), dataDir: p.string("dataDir"), vssState: p.optional("vssState"))
     }
   }
+  /// A private temporary directory for `body`, always deleted.
+  private static func withTempDir<T>(_ prefix: String, _ body: (URL) throws -> T) throws -> T {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+    do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+      throw RgbBridgeFailure(code: "NATIVE_ERROR", message: "Cannot create a temporary directory")
+    }
+    defer { try? fm.removeItem(at: dir) }
+    return try body(dir)
+  }
+  /// The media files rgb-lib keeps for an asset: its media, and a UDA token's media and attachments.
+  private static func assetMediaPaths(_ w: RGBLib.Wallet, assetId: String) throws -> [String] {
+    let assets = try w.listAssets(filterAssetSchemas: [])
+    var media: [RGBLib.Media?] = []
+    media += (assets.nia ?? []).filter { $0.assetId == assetId }.map { $0.media }
+    media += (assets.ifa ?? []).filter { $0.assetId == assetId }.map { $0.media }
+    media += (assets.bfa ?? []).filter { $0.assetId == assetId }.map { $0.media }
+    media += (assets.cfa ?? []).filter { $0.assetId == assetId }.map { $0.media }
+    for uda in (assets.uda ?? []) where uda.assetId == assetId {
+      media.append(uda.media)
+      media.append(uda.token?.media)
+      media += (uda.token?.attachments ?? [:]).sorted { $0.key < $1.key }.map { Optional($0.value) }
+    }
+    var seen = Set<String>()
+    return media.compactMap { $0?.filePath }.filter { seen.insert($0).inserted }
+  }
+  /// The indexer of `goOnline`, `validateConsignment` and `fillSpvProofs`.
+  private static func indexerConfig(_ p: RgbParams) throws -> RGBLib.IndexerConfig {
+    let url = try p.string("indexerUrl")
+    switch try p.string("indexerKind") {
+    case "electrum": return .electrum(url: url)
+    case "esplora": return .esplora(url: url)
+    case "bitcoind":
+      let auth: RGBLib.BitcoindAuth = try p.optional("cookieFile").map { .cookieFile(path: $0) } ?? .userPass(username: p.string("username"), password: p.string("password"))
+      return .bitcoind(url: url, auth: auth)
+    default: throw rgbInvalid("Unsupported indexer")
+    }
+  }
+  private static func bundleFilter(_ kind: String, _ witnessTxid: String?) throws -> RGBLib.BundleFilter {
+    switch kind {
+    case "All": return .all
+    case "Terminals": return .terminals
+    case "Witness":
+      guard let txid = witnessTxid else { throw rgbInvalid("Witness bundle filter needs a txid") }
+      return .witness(txid: txid)
+    default: throw rgbInvalid("Unknown bundle filter")
+    }
+  }
+  private static func writeTemp(_ dir: URL, _ name: String, _ text: String, _ what: String) throws -> URL {
+    guard let data = Data(base64Encoded: text) else { throw rgbInvalid("Invalid \(what) encoding") }
+    let file = dir.appendingPathComponent(name)
+    try data.write(to: file)
+    return file
+  }
+  private static func refreshed(_ result: [Int32: RGBLib.RefreshedTransfer]) -> [[String: Any]] {
+    result.map { id, r -> [String: Any] in
+      ["batchTransferIdx": NSNumber(value: id), "updatedStatus": r.updatedStatus.map { rgbEnum($0) as Any } ?? NSNull(), "failure": r.failure.map { ["name": rgbLibErrorCode($0), "message": String(describing: $0)] as Any } ?? NSNull()]
+    }
+  }
+  /// rgb-lib reads consignments only from files: a private temporary one, always deleted.
+  private static func inspect(_ p: RgbParams) throws -> Any {
+    try withTempDir("rgb-consignment") { dir in
+      let file = try writeTemp(dir, "consignment.rgb", p.string("consignment"), "consignment")
+      return rgbDto(try RGBLib.inspectConsignment(consignmentPath: file.path, bundleFilter: bundleFilter(p.string("bundleFilter"), p.optional("witnessTxid"))))
+    }
+  }
+  private static func validate(_ p: RgbParams) throws -> Any {
+    try withTempDir("rgb-consignment") { dir in
+      let file = try writeTemp(dir, "consignment.rgb", p.string("consignment"), "consignment")
+      let ids = try p.strings("evmChainIds"), urls = try p.strings("evmRpcUrls")
+      guard ids.count == urls.count else { throw rgbInvalid("Configuration arrays do not match") }
+      var evm: [UInt64: String] = [:]
+      for i in ids.indices {
+        guard let id = UInt64(ids[i]) else { throw rgbInvalid("Invalid EVM chain") }
+        evm[id] = urls[i]
+      }
+      let min: UInt8? = p.has("minConfirmations") ? try p.number("minConfirmations", UInt8.self) : nil
+      let inspect = try p.optional("inspect").map { try bundleFilter($0, p.optional("inspectWitnessTxid")) }
+      let options = RGBLib.ValidationOptions(bitcoinNetwork: try rgbNetworkFromName(p.string("network")), offchainTxid: p.optional("txid"), expectedAssetId: p.optional("expectedAssetId"), inspect: inspect)
+      return rgbDto(try RGBLib.validateConsignment(consignmentPath: file.path, indexerConfig: indexerConfig(p), evmRpcUrls: evm, minConfirmations: min, options: options))
+    }
+  }
+  private static func fillProofs(_ p: RgbParams) throws -> Any {
+    try withTempDir("rgb-consignment") { dir in
+      let file = try writeTemp(dir, "consignment.rgb", p.string("consignment"), "consignment")
+      let fill = try RGBLib.fillSpvProofs(consignmentPath: file.path, indexerConfig: indexerConfig(p))
+      let rewritten: Any = fill.rewritten ? try Data(contentsOf: file).base64EncodedString() : NSNull()
+      return ["consignment": rewritten, "withoutProof": fill.withoutProof.map { rgbDto($0) }] as [String: Any]
+    }
+  }
+  private static func provideOutOfBandConsignment(_ s: RgbLibSession, _ w: RGBLib.Wallet, _ p: RgbParams) throws -> Any {
+    try withTempDir("rgb-consignment") { dir in
+      let file = try writeTemp(dir, "consignment.rgb", p.string("consignment"), "consignment")
+      let media = try p.strings("media").enumerated().map { i, item in try writeTemp(dir, "media-\(i)", item, "media").path }
+      return refreshed(try w.provideOutOfBandConsignment(online: s.requireOnline(), consignmentPath: file.path, mediaFilePaths: media))
+    }
+  }
+  /// rgb-lib exports a contract only to a directory: use a private temporary one.
+  private static func exportContract(_ w: RGBLib.Wallet, assetId: String) throws -> [String: Any] {
+    try withTempDir("rgb-contract") { dir in
+      let contract = try w.exportContract(assetId: assetId, destinationDir: dir.path)
+      return [
+        "contract": try Data(contentsOf: URL(fileURLWithPath: contract)).base64EncodedString(),
+        "media": try assetMediaPaths(w, assetId: assetId).map { try Data(contentsOf: URL(fileURLWithPath: $0)).base64EncodedString() },
+      ]
+    }
+  }
+  /// rgb-lib imports a contract only from files: write them to a private temporary directory.
+  private static func importContract(_ w: RGBLib.Wallet, contract: String, media: [String]) throws {
+    try withTempDir("rgb-contract") { dir in
+      guard let bytes = Data(base64Encoded: contract) else { throw rgbInvalid("Invalid contract encoding") }
+      let contractFile = dir.appendingPathComponent("contract.rgb")
+      try bytes.write(to: contractFile)
+      let mediaPaths = try media.enumerated().map { i, item -> String in
+        guard let data = Data(base64Encoded: item) else { throw rgbInvalid("Invalid media encoding") }
+        let file = dir.appendingPathComponent("media-\(i)")
+        try data.write(to: file)
+        return file.path
+      }
+      try w.importContract(contractPath: contractFile.path, mediaFilePaths: mediaPaths)
+    }
+  }
   /// rgb-lib writes backups only to a file: use a private temporary one and always delete it.
   private static func exportBackup(_ s: RgbLibSession, password: String) throws -> String {
     try s.save()
@@ -534,10 +673,13 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 11, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 12, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()
+    case "inspectConsignment": return try inspect(p)
+    case "validateConsignment": return try validate(p)
+    case "fillSpvProofs": return try fillProofs(p)
     default: break
     }
     let handle = try p.string("handle")
@@ -560,16 +702,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getWalletIdentity": return ["id": s.profile["id"]!, "network": s.profile["network"]!, "masterFingerprint": s.profile["masterFingerprint"]!]
     case "goOnline":
-      let url = try p.string("indexerUrl")
-      let indexer: RGBLib.IndexerConfig
-      switch try p.string("indexerKind") {
-      case "electrum": indexer = .electrum(url: url)
-      case "esplora": indexer = .esplora(url: url)
-      case "bitcoind":
-        let auth: RGBLib.BitcoindAuth = try p.optional("cookieFile").map { .cookieFile(path: $0) } ?? .userPass(username: p.string("username"), password: p.string("password"))
-        indexer = .bitcoind(url: url, auth: auth)
-      default: throw rgbInvalid("Unsupported indexer")
-      }
+      let indexer = try indexerConfig(p)
       let ids = try p.strings("evmChainIds"), urls = try p.strings("evmRpcUrls")
       let minLocks = try p.strings("evmMinMintLockBlocks"), maxLocks = try p.strings("evmMaxMintLockBlocks")
       let endpoints = try p.strings("proxyEndpoints"), keys = try p.strings("proxyAuthKeys")
@@ -604,7 +737,11 @@ public final class RgbLibSwiftHelper: NSObject {
         let batches = try w.listTransfers(assetFilter: .anyOrNone, scope: .all).filter { $0.recipientId == recipientId }.map { $0.batchTransferIdx }
         if let failure = batches.lazy.compactMap({ refreshed[$0]?.failure }).first { throw failure }
       }
-      guard let mint = try w.getReceivedMint(recipientId: recipientId) else { return NSNull() }
+      // rgb-lib lists one mint per transfer of an invoice with a quota above 1: never pick
+      // one of several (as rgb-sdk-web).
+      let mints = try w.getReceivedMint(recipientId: recipientId)
+      if mints.count > 1 { throw RgbBridgeFailure(code: "NATIVE_ERROR", message: "Several mints pay this recipient") }
+      guard let mint = mints.first else { return NSNull() }
       var received = rgbDto(mint)
       received["assetId"] = try receivedMintAssetId(w, recipientId, mint.opid)
       return received
@@ -615,10 +752,15 @@ public final class RgbLibSwiftHelper: NSObject {
     case "sendBtc": return try w.sendBtc(online: s.requireOnline(), address: p.string("address"), amount: p.amount("amount"), feeRate: p.amount("feeRate"), skipSync: p.bool("skipSync"))
     case "receive":
       let assignment = try rgbReceiveAssignment(p.optional("assignmentKind"), p.has("amount") ? p.amount("amount") : nil)
+      // JS checks the options; nil quota and encryption take rgb-lib's defaults (one transfer, Required).
+      let policy = try rgbReceiveAmountPolicy(p.string("receiveAmountPolicy"))
+      let encryption = try p.optional("encryption").map(rgbEncryption)
+      let quota: UInt32? = p.has("quota") ? try p.number("quota", UInt32.self) : nil
       if try p.bool("witness") {
-        return try rgbDto(w.witnessReceive(online: s.online, assetId: p.optional("assetId"), assignment: assignment, expirationTimestamp: p.amount("expirationTimestamp"), transportEndpoints: p.strings("transportEndpoints"), minConfirmations: p.number("minConfirmations", UInt8.self), encryption: nil))
+        return try rgbDto(w.witnessReceive(online: s.online, assetId: p.optional("assetId"), assignment: assignment, receiveAmountPolicy: policy, expirationTimestamp: p.amount("expirationTimestamp"), transportEndpoints: p.strings("transportEndpoints"), minConfirmations: p.number("minConfirmations", UInt8.self), encryption: encryption, quota: quota, address: p.optional("address")))
       }
-      return try rgbDto(w.blindReceive(online: s.online, assetId: p.optional("assetId"), assignment: assignment, expirationTimestamp: p.amount("expirationTimestamp"), transportEndpoints: p.strings("transportEndpoints"), minConfirmations: p.number("minConfirmations", UInt8.self), encryption: nil))
+      if p.has("address") { throw rgbInvalid("address is for a witness receive only") }
+      return try rgbDto(w.blindReceive(online: s.online, assetId: p.optional("assetId"), assignment: assignment, receiveAmountPolicy: policy, expirationTimestamp: p.amount("expirationTimestamp"), transportEndpoints: p.strings("transportEndpoints"), minConfirmations: p.number("minConfirmations", UInt8.self), encryption: encryption, quota: quota))
     case "decodeInvoice": return try rgbDto(RGBLib.Invoice(invoiceString: p.string("invoice")).invoiceData())
     case "send": return try send(s, p)
     case "issueAssetNia": return try rgbDto(w.issueAssetNia(ticker: p.string("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), amounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }))
@@ -643,11 +785,30 @@ public final class RgbLibSwiftHelper: NSObject {
     case "burnEnd": return try rgbDto(w.burnEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt")))
     case "signPsbt": return try w.signPsbt(unsignedPsbt: p.string("psbt"))
     case "failTransfers": return try w.failTransfers(online: s.requireOnline(), batchTransferIdx: p.has("batchTransferIdx") ? p.number("batchTransferIdx", Int32.self) : nil, noAssetOnly: p.bool("noAssetOnly"), skipSync: p.bool("skipSync"))
-    case "refresh": return try w.refresh(online: s.requireOnline(), assetId: nil, filter: [], skipSync: p.bool("skipSync")).map { id, r -> [String: Any] in
-      ["batchTransferIdx": NSNumber(value: id), "updatedStatus": r.updatedStatus.map { rgbEnum($0) as Any } ?? NSNull(), "failure": r.failure.map { ["name": rgbLibErrorCode($0), "message": String(describing: $0)] as Any } ?? NSNull()]
-    }
+    case "refresh": return try refreshed(w.refresh(online: s.requireOnline(), assetId: nil, filter: [], skipSync: p.bool("skipSync")))
     case "deleteTransfers": return try w.deleteTransfers(batchTransferIdx: p.has("batchTransferIdx") ? p.number("batchTransferIdx", Int32.self) : nil, noAssetOnly: p.bool("noAssetOnly"))
     case "drainTo": return try w.drainTo(online: s.requireOnline(), address: p.string("address"), feeRate: p.amount("feeRate"))
+    case "sendBtcDryRun":
+      do {
+        let psbt = try w.sendBtcBegin(online: s.requireOnline(), address: p.string("address"), amount: p.amount("amount"), feeRate: p.amount("feeRate"), skipSync: false, dryRun: true)
+        return ["psbt": psbt, "needed": NSNull(), "available": NSNull()]
+      } catch RGBLib.RgbLibError.InsufficientBitcoins(let needed, let available) {
+        return ["psbt": NSNull(), "needed": String(needed), "available": String(available)]
+      }
+    case "drainToBegin": return try w.drainToBegin(online: s.requireOnline(), address: p.string("address"), feeRate: p.amount("feeRate"), dryRun: false)
+    case "drainToEnd": return try w.drainToEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt"))
+    case "provideOutOfBandAck": return try w.provideOutOfBandAck(online: s.requireOnline(), recipientId: p.string("recipientId")).map { rgbDto($0) as Any } ?? NSNull()
+    case "provideOutOfBandConsignment": return try provideOutOfBandConsignment(s, w, p)
+    case "issueAssetBfa":
+      guard let chainId = UInt64(try p.string("chainId")) else { throw rgbInvalid("Invalid chainId") }
+      return try rgbDto(w.issueAssetBfa(ticker: p.string("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), mintRights: p.number("mintRights", UInt8.self), chainId: chainId, contractAddress: p.string("contractAddress"), rejectListAddress: p.optional("rejectListAddress"), linkRight: p.bool("linkRight"), linkedFromContract: p.optional("linkedFromContract"), skipContractChecks: p.bool("skipContractChecks")))
+    case "inspectPsbt": return try rgbDto(w.inspectPsbt(psbt: p.string("psbt")))
+    case "getDescriptors": return rgbDto(w.getDescriptors())
+    case "link": return try rgbDto(w.link(online: s.requireOnline(), assetId: p.string("assetId"), linkedToContract: p.string("linkedToContract"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), skipContractChecks: p.bool("skipContractChecks")))
+    case "linkBegin": return try rgbDto(w.linkBegin(online: s.requireOnline(), assetId: p.string("assetId"), linkedToContract: p.string("linkedToContract"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), skipContractChecks: p.bool("skipContractChecks"), dryRun: false))
+    case "linkEnd": return try rgbDto(w.linkEnd(online: s.requireOnline(), signedPsbt: p.string("signedPsbt")))
+    case "exportContract": return try exportContract(w, assetId: p.string("assetId"))
+    case "importContract": try importContract(w, contract: p.string("contract"), media: p.strings("media")); return NSNull()
     case "checkIndexerUrl":
       switch try RGBLib.checkIndexerUrl(indexerUrl: p.string("indexerUrl"), bitcoindAuth: nil, bitcoinNetwork: rgbNetworkFromName(s.profile["network"] as! String)) {
       case .bitcoind: return "bitcoind"

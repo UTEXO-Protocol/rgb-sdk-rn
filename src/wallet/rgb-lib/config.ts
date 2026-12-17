@@ -5,17 +5,21 @@ import {
 } from '../network-endpoints';
 import { WalletBackendError } from '../wallet-errors';
 
-/** Release of the iOS (Swift) bindings, as written in their `version.json`. */
-export const RGB_LIB_VERSION = '0.3.0-beta.7-upstream-dev-bfa.8-bfa';
-export const RGB_LIB_REVISION = 'cafe66e49d58038a69dd05f8065e3fe96a9d1601';
+/**
+ * The iOS pin: the upstream rgb-lib-swift release and the rgb-lib commit it
+ * is built from. The installer writes them into the framework; the bridge
+ * reports them.
+ */
+export const RGB_LIB_VERSION = '0.3.0-beta.8';
+export const RGB_LIB_REVISION = '5006b038f5b3872c3cc21ce18b873bec99d85abc';
 /**
  * The Android pin (`android` in the manifest): upstream rgb-lib-kotlin and
  * the rgb-lib commit it is built from. The bridge reports it from BuildConfig.
  */
-export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.8';
+export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.8.1';
 export const RGB_LIB_ANDROID_REVISION =
   '5006b038f5b3872c3cc21ce18b873bec99d85abc';
-export const RGB_LIB_BRIDGE_VERSION = 11;
+export const RGB_LIB_BRIDGE_VERSION = 12;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {
@@ -306,13 +310,16 @@ function proxyEndpoint(value: string) {
 }
 
 /**
- * Validates online parameters. With `network`, a missing indexer or proxy
- * falls back to the same network defaults RGB_LN uses.
+ * The indexer of `params` (`indexer`, or `indexerUrl` with the protocol
+ * read from its scheme), else the network's default.
  */
-export function resolveRgbLibConfig(
-  params: RgbLibRnUnlockParams,
+export function resolveIndexer(
+  params: {
+    indexer?: RgbLibRnIndexer;
+    indexerUrl?: string;
+  },
   network?: string
-): ResolvedRgbLibConfig {
+): RgbLibRnIndexer {
   if (
     !params ||
     (params.indexer !== undefined && params.indexerUrl !== undefined)
@@ -360,20 +367,46 @@ export function resolveRgbLibConfig(
   } else {
     indexer = { ...indexer };
   }
+  return indexer;
+}
+
+/** One `evmRpcUrls` entry: a positive u64 decimal chain ID and an HTTP(S) URL. */
+export function evmRpcUrl(chainId: string, endpoint: string): string {
+  if (
+    !/^[1-9]\d{0,19}$/.test(chainId) ||
+    BigInt(chainId) > 0xffffffffffffffffn
+  ) {
+    invalidConfig('EVM chain IDs must be positive u64 decimal strings');
+  }
+  url(endpoint, ['https://', 'http://'], 'EVM RPC');
+  return endpoint;
+}
+
+/** A proxy URL in either form, as the HTTP(S) URL its JSON-RPC answers on. */
+export function proxyHttpUrl(value: string): string {
+  return proxyEndpoint(value)
+    .replace(/^rpcs:/, 'https:')
+    .replace(/^rpc:/, 'http:');
+}
+
+/**
+ * Validates online parameters. With `network`, a missing indexer or proxy
+ * falls back to the same network defaults RGB_LN uses.
+ */
+export function resolveRgbLibConfig(
+  params: RgbLibRnUnlockParams,
+  network?: string
+): ResolvedRgbLibConfig {
+  const indexer = resolveIndexer(params, network);
+  const defaults =
+    network === undefined ? undefined : getNetworkDefaults(network);
   const requestedProxy = params.proxyEndpoint ?? defaults?.proxyEndpoint;
   if (!requestedProxy) invalidConfig('A proxy endpoint is required');
   const proxy = proxyEndpoint(requestedProxy);
   const evmRpcUrls: Record<string, string> = {};
   const evmMintLockBlocks: Record<string, RgbLibRnMintLockBlocks> = {};
   for (const [chainId, endpoint] of Object.entries(params.evmRpcUrls ?? {})) {
-    if (
-      !/^[1-9]\d{0,19}$/.test(chainId) ||
-      BigInt(chainId) > 0xffffffffffffffffn
-    ) {
-      invalidConfig('EVM chain IDs must be positive u64 decimal strings');
-    }
-    url(endpoint, ['https://', 'http://'], 'EVM RPC');
-    evmRpcUrls[chainId] = endpoint;
+    evmRpcUrls[chainId] = evmRpcUrl(chainId, endpoint);
     const bounds =
       params.evmMintLockBlocks?.[chainId] ?? DEFAULT_EVM_MINT_LOCK_BLOCKS;
     if (!bounds || typeof bounds !== 'object') {

@@ -76,6 +76,18 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     }
     else -> fail("Unknown assignment kind")
   }
+  private fun receiveAmountPolicy(name: String) = when (name) {
+    "Whatever" -> ReceiveAmountPolicy.WHATEVER
+    "Exact" -> ReceiveAmountPolicy.EXACT
+    "AtLeast" -> ReceiveAmountPolicy.AT_LEAST
+    else -> fail("Unknown receiveAmountPolicy")
+  }
+  private fun encryption(name: String) = when (name) {
+    "Required" -> Encryption.REQUIRED
+    "Unsupported" -> Encryption.UNSUPPORTED
+    "Optional" -> Encryption.OPTIONAL
+    else -> fail("Unknown encryption")
+  }
   private fun amount(p: JSONObject, key: String): ULong =
     (p.get(key) as? String)?.toULongOrNull() ?: fail("Invalid decimal $key")
   private fun number(p: JSONObject, key: String, max: Long): Long {
@@ -358,6 +370,85 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       dir.deleteRecursively()
     }
   }
+  /** A private temporary directory for [block], always deleted. */
+  private fun <T> withTempDir(prefix: String, block: (File) -> T): T {
+    val dir = File(System.getProperty("java.io.tmpdir"), "$prefix-${UUID.randomUUID()}")
+    if (!dir.mkdirs()) throw RgbLibBridgeError("NATIVE_ERROR", "Cannot create a temporary directory")
+    try { return block(dir) } finally { dir.deleteRecursively() }
+  }
+  private fun base64(text: String, what: String): ByteArray =
+    try { Base64.decode(text, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { fail("Invalid $what encoding") }
+  /** The media files rgb-lib keeps for an asset: its media, and a UDA token's media and attachments. */
+  private fun assetMediaPaths(w: Wallet, assetId: String): List<String> {
+    val assets = w.listAssets(emptyList())
+    val media: List<Media?> = assets.nia.orEmpty().filter { it.assetId == assetId }.map { it.media } +
+      assets.ifa.orEmpty().filter { it.assetId == assetId }.map { it.media } +
+      assets.bfa.orEmpty().filter { it.assetId == assetId }.map { it.media } +
+      assets.cfa.orEmpty().filter { it.assetId == assetId }.map { it.media } +
+      assets.uda.orEmpty().filter { it.assetId == assetId }.flatMap { a ->
+        listOf(a.media, a.token?.media) + a.token?.attachments?.values.orEmpty()
+      }
+    return media.mapNotNull { it?.filePath }.distinct()
+  }
+  /** The indexer of `goOnline`, `validateConsignment` and `fillSpvProofs`. */
+  private fun indexerConfig(p: JSONObject): IndexerConfig {
+    val url=p.getString("indexerUrl")
+    return when(p.getString("indexerKind")) {
+      "electrum" -> IndexerConfig.Electrum(url)
+      "esplora" -> IndexerConfig.Esplora(url)
+      "bitcoind" -> IndexerConfig.Bitcoind(url,optional(p,"cookieFile")?.let { BitcoindAuth.CookieFile(it) } ?: BitcoindAuth.UserPass(p.getString("username"),p.getString("password")))
+      else -> fail("Unsupported indexer")
+    }
+  }
+  private fun bundleFilter(kind: String, witnessTxid: String?): BundleFilter = when(kind) {
+    "All" -> BundleFilter.All
+    "Terminals" -> BundleFilter.Terminals
+    "Witness" -> BundleFilter.Witness(witnessTxid ?: fail("Witness bundle filter needs a txid"))
+    else -> fail("Unknown bundle filter")
+  }
+  private fun writeTemp(dir: File, name: String, data: String, what: String): File =
+    File(dir, name).also { f -> FileOutputStream(f).use { it.write(base64(data, what)) } }
+  private fun refreshed(result: Map<Int, RefreshedTransfer>) = result.map { (id,r) -> mapOf("batchTransferIdx" to id.toDouble(),"updatedStatus" to r.updatedStatus?.let { rgbEnum(it) },"failure" to r.failure?.let { mapOf("name" to rgbLibErrorCode(it),"message" to (it.message ?: "RGB Lib operation failed")) }) }
+  /** rgb-lib reads consignments only from files: a private temporary one, always deleted. */
+  private fun inspect(p: JSONObject) = withTempDir("rgb-consignment") { dir ->
+    rgbDto(inspectConsignment(writeTemp(dir,"consignment.rgb",p.getString("consignment"),"consignment").path,bundleFilter(p.getString("bundleFilter"),optional(p,"witnessTxid"))))
+  }
+  private fun validate(p: JSONObject) = withTempDir("rgb-consignment") { dir ->
+    val file=writeTemp(dir,"consignment.rgb",p.getString("consignment"),"consignment")
+    val ids=strings(p,"evmChainIds"); val urls=strings(p,"evmRpcUrls")
+    if (ids.size != urls.size) fail("Configuration arrays do not match")
+    val evm=ids.indices.associate { i -> (ids[i].toULongOrNull() ?: fail("Invalid EVM chain")) to urls[i] }
+    val min=if(p.isNull("minConfirmations")) null else number(p,"minConfirmations",255).toUByte()
+    val inspect=optional(p,"inspect")?.let { bundleFilter(it,optional(p,"inspectWitnessTxid")) }
+    rgbDto(validateConsignment(file.path,indexerConfig(p),evm,min,ValidationOptions(network(p.getString("network")),optional(p,"txid"),optional(p,"expectedAssetId"),inspect)))
+  }
+  private fun fillProofs(p: JSONObject) = withTempDir("rgb-consignment") { dir ->
+    val file=writeTemp(dir,"consignment.rgb",p.getString("consignment"),"consignment")
+    val fill=fillSpvProofs(file.path,indexerConfig(p))
+    mapOf("consignment" to (if (fill.rewritten) Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) else null),"withoutProof" to fill.withoutProof.map { rgbDto(it) })
+  }
+  private fun provideOutOfBandConsignment(s: Session, p: JSONObject) = withTempDir("rgb-consignment") { dir ->
+    val file=writeTemp(dir,"consignment.rgb",p.getString("consignment"),"consignment")
+    val media=strings(p,"media").mapIndexed { i, item -> writeTemp(dir,"media-$i",item,"media").path }
+    refreshed(s.wallet.provideOutOfBandConsignment(online(s),file.path,media))
+  }
+  /** rgb-lib exports a contract only to a directory: use a private temporary one. */
+  private fun exportContract(w: Wallet, assetId: String): Map<String, Any?> = withTempDir("rgb-contract") { dir ->
+    val contract = File(w.exportContract(assetId, dir.path))
+    mapOf(
+      "contract" to Base64.encodeToString(contract.readBytes(), Base64.NO_WRAP),
+      "media" to assetMediaPaths(w, assetId).map { Base64.encodeToString(File(it).readBytes(), Base64.NO_WRAP) },
+    )
+  }
+  /** rgb-lib imports a contract only from files: write them to a private temporary directory. */
+  private fun importContract(w: Wallet, contract: String, media: List<String>) = withTempDir("rgb-contract") { dir ->
+    val contractFile = File(dir, "contract.rgb")
+    FileOutputStream(contractFile).use { it.write(base64(contract, "contract")) }
+    val mediaPaths = media.mapIndexed { i, item ->
+      File(dir, "media-$i").also { f -> FileOutputStream(f).use { it.write(base64(item, "media")) } }.path
+    }
+    w.importContract(contractFile.path, mediaPaths)
+  }
   /** rgb-lib writes backups only to a file: use a private temporary one and always delete it. */
   private fun exportBackup(s: Session, password: String): String {
     save(s)
@@ -425,11 +516,14 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 11,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 12,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }
       "restoreBackupBytes" -> { restoreBytes(p); return null }
+      "inspectConsignment" -> return inspect(p)
+      "validateConsignment" -> return validate(p)
+      "fillSpvProofs" -> return fillProofs(p)
     }
     val handle = p.getString("handle")
     val s = synchronized(registry) { sessions[handle] } ?: throw RgbLibBridgeError("WALLET_NOT_INITIALIZED","Unknown or closed wallet")
@@ -450,13 +544,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       }
       "getWalletIdentity" -> mapOf("id" to s.profile.getString("id"),"network" to s.profile.getString("network"),"masterFingerprint" to s.profile.getString("masterFingerprint"))
       "goOnline" -> {
-        val url=p.getString("indexerUrl")
-        val config=when(p.getString("indexerKind")) {
-          "electrum" -> IndexerConfig.Electrum(url)
-          "esplora" -> IndexerConfig.Esplora(url)
-          "bitcoind" -> IndexerConfig.Bitcoind(url,optional(p,"cookieFile")?.let { BitcoindAuth.CookieFile(it) } ?: BitcoindAuth.UserPass(p.getString("username"),p.getString("password")))
-          else -> fail("Unsupported indexer")
-        }
+        val config=indexerConfig(p)
         val ids=strings(p,"evmChainIds"); val urls=strings(p,"evmRpcUrls")
         val minLocks=strings(p,"evmMinMintLockBlocks"); val maxLocks=strings(p,"evmMaxMintLockBlocks")
         val endpoints=strings(p,"proxyEndpoints"); val keys=strings(p,"proxyAuthKeys")
@@ -494,8 +582,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
           w.listTransfers(AssetFilter.AnyOrNone,TransferScope.All).filter { it.recipientId == recipientId }
             .firstNotNullOfOrNull { refreshed[it.batchTransferIdx]?.failure }?.let { throw it }
         }
-        // rgb-lib lists one mint per transfer of a reused invoice. This bridge creates
-        // single-use invoices (quota 1), so there is at most one; never pick one of several.
+        // rgb-lib lists one mint per transfer of an invoice with a quota above 1: never pick
+        // one of several (as rgb-sdk-web).
         val mints = w.getReceivedMint(recipientId)
         if (mints.size > 1) throw RgbLibBridgeError("NATIVE_ERROR","Several mints pay this recipient")
         mints.firstOrNull()?.let { rgbDto(it) + ("assetId" to receivedMintAssetId(w,recipientId,it.opid)) }
@@ -507,10 +595,15 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "sendBtc" -> w.sendBtc(online(s),p.getString("address"),amount(p,"amount"),amount(p,"feeRate"),p.getBoolean("skipSync"))
       "receive" -> {
         val assignment=receiveAssignment(optional(p,"assignmentKind"),if(p.isNull("amount")) null else amount(p,"amount"))
-        // As before receive amount policies: any received amount is accepted (rgb-lib still
-        // checks a mint exactly), single-use invoice (quota 1), a new address for a witness receive.
-        rgbDto(if(p.getBoolean("witness")) w.witnessReceive(s.online,optional(p,"assetId"),assignment,ReceiveAmountPolicy.WHATEVER,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null,null,null)
-          else w.blindReceive(s.online,optional(p,"assetId"),assignment,ReceiveAmountPolicy.WHATEVER,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),null,null))
+        // JS checks the options; null quota and encryption take rgb-lib's defaults (one transfer, Required).
+        val policy=receiveAmountPolicy(p.getString("receiveAmountPolicy"))
+        val encryption=optional(p,"encryption")?.let { encryption(it) }
+        val quota=if(p.isNull("quota")) null else number(p,"quota",0xffffffffL).toUInt()
+        rgbDto(if(p.getBoolean("witness")) w.witnessReceive(s.online,optional(p,"assetId"),assignment,policy,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),encryption,quota,optional(p,"address"))
+          else {
+            if(!p.isNull("address")) fail("address is for a witness receive only")
+            w.blindReceive(s.online,optional(p,"assetId"),assignment,policy,amount(p,"expirationTimestamp"),strings(p,"transportEndpoints"),number(p,"minConfirmations",255).toUByte(),encryption,quota)
+          })
       }
       "decodeInvoice" -> Invoice(p.getString("invoice")).use { rgbDto(it.invoiceData()) }
       "send" -> send(s,p)
@@ -537,9 +630,26 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "burnEnd" -> rgbDto(w.burnEnd(online(s),p.getString("signedPsbt")))
       "signPsbt" -> w.signPsbt(p.getString("psbt"))
       "failTransfers" -> w.failTransfers(online(s),if(p.isNull("batchTransferIdx")) null else number(p,"batchTransferIdx",Int.MAX_VALUE.toLong()).toInt(),p.getBoolean("noAssetOnly"),p.getBoolean("skipSync"))
-      "refresh" -> w.refresh(online(s),null,emptyList(),p.getBoolean("skipSync")).map { (id,r) -> mapOf("batchTransferIdx" to id.toDouble(),"updatedStatus" to r.updatedStatus?.let { rgbEnum(it) },"failure" to r.failure?.let { mapOf("name" to rgbLibErrorCode(it),"message" to (it.message ?: "RGB Lib operation failed")) }) }
+      "refresh" -> refreshed(w.refresh(online(s),null,emptyList(),p.getBoolean("skipSync")))
       "deleteTransfers" -> w.deleteTransfers(if(p.isNull("batchTransferIdx")) null else number(p,"batchTransferIdx",Int.MAX_VALUE.toLong()).toInt(),p.getBoolean("noAssetOnly"))
       "drainTo" -> w.drainTo(online(s),p.getString("address"),amount(p,"feeRate"))
+      "sendBtcDryRun" -> try {
+        mapOf("psbt" to w.sendBtcBegin(online(s),p.getString("address"),amount(p,"amount"),amount(p,"feeRate"),false,true),"needed" to null,"available" to null)
+      } catch (e: RgbLibException.InsufficientBitcoins) {
+        mapOf("psbt" to null,"needed" to e.needed.toString(),"available" to e.available.toString())
+      }
+      "drainToBegin" -> w.drainToBegin(online(s),p.getString("address"),amount(p,"feeRate"),false)
+      "drainToEnd" -> w.drainToEnd(online(s),p.getString("signedPsbt"))
+      "provideOutOfBandAck" -> w.provideOutOfBandAck(online(s),p.getString("recipientId"))?.let { rgbDto(it) }
+      "provideOutOfBandConsignment" -> provideOutOfBandConsignment(s,p)
+      "issueAssetBfa" -> rgbDto(w.issueAssetBfa(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),number(p,"mintRights",255).toUByte(),p.getString("chainId").toULongOrNull() ?: fail("Invalid chainId"),p.getString("contractAddress"),optional(p,"rejectListAddress"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
+      "inspectPsbt" -> rgbDto(w.inspectPsbt(p.getString("psbt")))
+      "getDescriptors" -> rgbDto(w.getDescriptors())
+      "link" -> rgbDto(w.link(online(s),p.getString("assetId"),p.getString("linkedToContract"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),p.getBoolean("skipContractChecks")))
+      "linkBegin" -> rgbDto(w.linkBegin(online(s),p.getString("assetId"),p.getString("linkedToContract"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),p.getBoolean("skipContractChecks"),false))
+      "linkEnd" -> rgbDto(w.linkEnd(online(s),p.getString("signedPsbt")))
+      "exportContract" -> exportContract(w,p.getString("assetId"))
+      "importContract" -> { importContract(w,p.getString("contract"),strings(p,"media")); null }
       "checkIndexerUrl" -> checkIndexerUrl(p.getString("indexerUrl"),null,network(s.profile.getString("network"))).name.lowercase()
       "sync" -> { w.sync(online(s),SyncOptions(SyncKeychain.Colored,SyncStrategy.FULL_SYNC)); w.sync(online(s),SyncOptions(SyncKeychain.Vanilla(20U),SyncStrategy.FULL_SYNC)); null }
       "estimateFeeRate" -> w.getFeeEstimation(online(s),number(p,"blocks",65535).toUShort())

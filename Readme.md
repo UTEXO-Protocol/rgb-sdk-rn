@@ -236,15 +236,15 @@ For `regtest` and `signet_custom`, set the indexer and proxy in the constructor,
 
 Wallet options are set in the constructor only:
 
-| Option                  | Default     | Notes                                                                                                                                                                                                                                                                                 |
-| ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                      |
-| `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                       |
-| `reuseAddresses`        | `false`     | rgb-lib's `addressReuseVanilla`: `getAddress()` returns one address, and `rotateVanillaAddress()` rejects. Fixed when the wallet is created: another value later rejects on open                                                                                                      |
-| `reuseColoredAddresses` | `false`     | rgb-lib's `addressReuseColoredAuto`. Fixed when the wallet is created, like `reuseAddresses`                                                                                                                                                                                          |
-| `vssUrl`                | UTEXO       | VSS backup server; UTEXO's dev server by default (see [Cloud backup](#cloud-backup-vss)), off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                  |
-| `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the seed; not with `vssUrl`. Its backups do not restore from the mnemonic alone (see [Cloud backup](#cloud-backup-vss))                                                                 |
-| `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema |
+| Option                  | Default     | Notes                                                                                                                                                                                                                                                                                          |
+| ----------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                               |
+| `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                                |
+| `reuseAddresses`        | wallet's    | rgb-lib's `addressReuseVanilla`: `getAddress()` returns one address, and `rotateVanillaAddress()` rejects. Fixed when the wallet is created (`false` for a new wallet when omitted). Omitted, the wallet opens with its own value; given, another value rejects with `WALLET_SETTING_MISMATCH` |
+| `reuseColoredAddresses` | wallet's    | rgb-lib's `addressReuseColoredAuto`. Fixed when the wallet is created, like `reuseAddresses`                                                                                                                                                                                                   |
+| `vssUrl`                | UTEXO       | VSS backup server; UTEXO's dev server by default (see [Cloud backup](#cloud-backup-vss)), off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                           |
+| `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the seed; not with `vssUrl`. Its backups do not restore from the mnemonic alone (see [Cloud backup](#cloud-backup-vss))                                                                          |
+| `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema          |
 
 The second constructor argument is the keys: a mnemonic string, a sync or async reader, an object with `getMnemonic()`, or account public keys alone for a watch-only wallet.
 
@@ -351,6 +351,8 @@ const signedPsbt = await wallet.psbt!.signPsbt(begun.psbt);
 const result = await wallet.beginEnd.burnEnd({ signedPsbt });
 ```
 
+`onchainSendBegin` and `onchainSendBatchBegin` return `{ psbt, batchTransferIdx }` the same way.
+
 After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
 
 `sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. `failTransfers` does not release them. If the user declines, use `abortPendingVanillaTx`:
@@ -388,24 +390,26 @@ try {
 }
 ```
 
-| Code                                       | Meaning                                                                    |
-| ------------------------------------------ | -------------------------------------------------------------------------- |
-| `INVALID_PARAMS`, `INVALID_CONFIG`         | A parameter or the configuration is invalid                                |
-| `INSUFFICIENT_FUNDS`                       | Not enough BTC, free UTXOs or asset balance                                |
-| `ASSET_NOT_FOUND`                          | The wallet does not hold this asset                                        |
-| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest` and `signet_custom`, configure endpoints |
-| `WALLET_STORAGE_IN_USE`                    | The directory is open in another session or belongs to another wallet      |
-| `WALLET_STORAGE_NOT_EMPTY`                 | The directory holds other files; use a separate empty one                  |
-| `WALLET_INVALID_STATE`                     | The call is not allowed in the current lifecycle state                     |
-| `WALLET_DISPOSED`                          | `destroy()` was called; create a new instance                              |
-| `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field      |
-| `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                                    |
-| `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet            |
-| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error                 |
-| `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                               |
-| `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS         |
-| `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed            |
-| `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged            |
+| Code                                       | Meaning                                                                                   |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `INVALID_PARAMS`, `INVALID_AMOUNT`         | A call's parameter or amount is invalid                                                   |
+| `INVALID_CONFIG`                           | The wallet configuration is invalid                                                       |
+| `WALLET_SETTING_MISMATCH`                  | A given option differs from the wallet's own (`setting`, `expected`, `provided`); omit it |
+| `INSUFFICIENT_FUNDS`                       | Not enough BTC, free UTXOs or asset balance                                               |
+| `ASSET_NOT_FOUND`                          | The wallet does not hold this asset                                                       |
+| `WALLET_NOT_INITIALIZED`, `WALLET_OFFLINE` | Call `init()` first; on `regtest` and `signet_custom`, configure endpoints                |
+| `WALLET_STORAGE_IN_USE`                    | The directory is open in another session or belongs to another wallet                     |
+| `WALLET_STORAGE_NOT_EMPTY`                 | The directory holds other files; use a separate empty one                                 |
+| `WALLET_INVALID_STATE`                     | The call is not allowed in the current lifecycle state                                    |
+| `WALLET_DISPOSED`                          | `destroy()` was called; create a new instance                                             |
+| `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field                     |
+| `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                                                   |
+| `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet                           |
+| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error                                |
+| `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                                              |
+| `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS                        |
+| `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed                           |
+| `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged                           |
 
 Prefer `isEngineError` to `instanceof`: it also works when the app bundles two copies of the SDK.
 

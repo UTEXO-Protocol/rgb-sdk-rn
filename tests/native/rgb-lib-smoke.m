@@ -160,7 +160,7 @@ int main(void) {
       NSMutableDictionary *p = [sendParams mutableCopy];
       [p addEntriesFromDictionary:values];
       NSDictionary *error = [RgbLibSwiftHelper execute:@"send" params:p][@"error"];
-      check([error[@"code"] isEqual:@"INVALID_CONFIG"], "send did not reject an invalid invoice as INVALID_CONFIG");
+      check([error[@"code"] isEqual:@"INVALID_PARAMS"], "send did not reject an invalid invoice as INVALID_PARAMS");
       return error;
     };
     check([rejected(@{@"invoice":receive[@"invoice"], @"amount":@"1"})[@"message"] isEqual:@"Amount override does not match invoice"], "send accepted a conflicting amount override");
@@ -170,7 +170,38 @@ int main(void) {
       @"amount":@"5", @"expirationTimestamp":soon,
       @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
     });
-    check([rejected(@{@"invoice":expiring[@"invoice"]})[@"message"] isEqual:@"Invoice expires too soon"], "send accepted an invoice expiring within 600 seconds");
+    check([rejected(@{@"invoice":expiring[@"invoice"]})[@"message"] isEqual:@"Invoice expires too soon"], "send accepted an invoice expiring within 900 seconds");
+
+    // The identity reports the address reuse flags rgb-lib keeps for the wallet.
+    check([identity[@"reuseAddresses"] isEqual:@YES] && [identity[@"reuseColoredAddresses"] isEqual:@NO], "Identity has other reuse flags");
+    // Batch begin: two recipients of one asset and one of another reach rgb-lib's
+    // sendBegin, which needs a connection (the smoke is offline). A blank invoice
+    // needs an amount; a recipient twice is refused before that.
+    NSDictionary *(^blank)(void) = ^NSDictionary *(void) {
+      return call(@"receive", @{
+        @"handle":handle, @"witness":@YES, @"assetId":NSNull.null, @"amount":NSNull.null,
+        @"expirationTimestamp":expiry, @"transportEndpoints":@[], @"minConfirmations":@1, @"receiveAmountPolicy":@"Whatever"
+      });
+    };
+    NSDictionary *b1 = blank(), *b2 = blank(), *b3 = blank();
+    check([call(@"decodeInvoice", @{@"handle":handle, @"invoice":b1[@"invoice"]})[@"assignment"][@"type"] isEqual:@"Any"], "A receive without amount is not a blank invoice");
+    NSDictionary *(^batchBegin)(NSArray *, NSArray *, NSArray *) = ^NSDictionary *(NSArray *invoices, NSArray *assets, NSArray *amounts) {
+      NSMutableArray *none = [NSMutableArray array];
+      for (NSUInteger i = 0; i < invoices.count; i++) [none addObject:@""];
+      return [RgbLibSwiftHelper execute:@"sendBatchBegin" params:@{
+        @"handle":handle, @"invoices":invoices, @"assetIds":assets, @"amounts":amounts,
+        @"witnessAmountsSat":none, @"witnessBlindings":none, @"donation":@NO, @"feeRate":@"2",
+        @"minConfirmations":@1, @"expirationTimestamp":@"", @"senderTransportEndpoint":@"rpc://localhost:3000/json-rpc"
+      }][@"error"];
+    };
+    NSArray *three = @[b1[@"invoice"], b2[@"invoice"], b3[@"invoice"]];
+    check([batchBegin(three, @[@"rgb:smoke-a", @"rgb:smoke-a", @"rgb:smoke-b"], @[@"1", @"2", @"3"])[@"code"] isEqual:@"WALLET_OFFLINE"], "A batch of two assets did not reach sendBatchBegin");
+    NSDictionary *blankNoAmount = batchBegin(three, @[@"rgb:smoke-a", @"rgb:smoke-a", @"rgb:smoke-b"], @[@"1", @"", @"3"]);
+    check([blankNoAmount[@"code"] isEqual:@"INVALID_PARAMS"] && [blankNoAmount[@"message"] isEqual:@"Amount is required"], "A blank invoice was sent without amount");
+    NSDictionary *twice = batchBegin(@[b1[@"invoice"], b1[@"invoice"]], @[@"rgb:smoke-a", @"rgb:smoke-a"], @[@"1", @"1"]);
+    check([twice[@"code"] isEqual:@"INVALID_PARAMS"] && [twice[@"message"] isEqual:@"Duplicate recipient"], "A batch sent one recipient twice");
+    check([[RgbLibSwiftHelper execute:@"drainToBegin" params:@{@"handle":handle, @"address":address, @"feeRate":@"2"}][@"error"][@"code"] isEqual:@"WALLET_OFFLINE"], "drainToBegin did not need a connection");
+    check([[RgbLibSwiftHelper execute:@"refresh" params:@{@"handle":handle, @"assetId":NSNull.null, @"incomingStatuses":@[@"WaitingCounterparty", @"WaitingSafeHeight"], @"outgoingStatuses":@[@"WaitingBroadcast", @"WaitingConfirmations"], @"skipSync":@YES}][@"error"][@"code"] isEqual:@"WALLET_OFFLINE"], "refresh with a filter did not need a connection");
     NSMutableDictionary *signetParams = [params mutableCopy];
     signetParams[@"dataDir"] = [base stringByAppendingPathComponent:@"signet"];
     signetParams[@"network"] = @"signet";
@@ -222,6 +253,9 @@ int main(void) {
     legacyUtexoParams[@"network"] = @"signet";
     check([[RgbLibSwiftHelper execute:@"openWallet" params:legacyUtexoParams][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Custom signet storage was silently reused on standard signet");
     check([rejected(@{@"invoice":foreign[@"invoice"], @"amount":@"5"})[@"message"] isEqual:@"Invoice network does not match wallet"], "send accepted an invoice for another network");
+    // What only the backup holds: this wallet's transfers (its receives).
+    NSUInteger transferCount = [call(@"listTransfers", @{@"handle":handle, @"assetId":NSNull.null, @"txid":NSNull.null}) count];
+    check(transferCount >= 5, "The receives are missing from history");
     NSString *backup = [base stringByAppendingPathComponent:@"backup.rgb"];
     call(@"backup", @{@"handle":handle, @"backupPath":backup, @"password":@"smoke-test-password"});
     // exportBackup returns the same encrypted backup as bytes (base64) and leaves no temporary file.
@@ -236,6 +270,22 @@ int main(void) {
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed on reopen");
     check([address isEqual:call(@"getAddress", @{@"handle":handle})], "The reused address changed on reopen");
+    call(@"closeWallet", @{@"handle":handle});
+    // Omitted reuse flags open with the wallet's own (core U1); a given one is strict and
+    // rgb-lib refuses it before it changes anything, so the next open works (core U3).
+    NSMutableDictionary *adopt = [params mutableCopy];
+    [adopt removeObjectForKey:@"reuseAddresses"];
+    adopt[@"reuseColoredAddresses"] = NSNull.null;
+    handle = call(@"openWallet", adopt);
+    check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Omitted reuse flags did not adopt the wallet's");
+    call(@"closeWallet", @{@"handle":handle});
+    NSMutableDictionary *strict = [params mutableCopy];
+    strict[@"reuseAddresses"] = @NO;
+    NSDictionary *settingError = [RgbLibSwiftHelper execute:@"openWallet" params:strict][@"error"];
+    check([settingError[@"code"] isEqual:@"RGB_LIB_WalletSettingMismatch"], "A reuse flag other than the wallet's was accepted");
+    NSDictionary *setting = [NSJSONSerialization JSONObjectWithData:[settingError[@"message"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    check([setting isEqual:@{@"setting":@"address_reuse_vanilla", @"expected":@"true", @"provided":@"false"}], "WalletSettingMismatch lost its fields");
+    handle = call(@"openWallet", params);
     call(@"closeWallet", @{@"handle":handle});
     params[@"network"] = @"signet";
     NSDictionary *mismatch = [RgbLibSwiftHelper execute:@"openWallet" params:params];
@@ -263,6 +313,7 @@ int main(void) {
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Restored identity changed");
     check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Restored address changed");
+    check([call(@"listTransfers", @{@"handle":handle, @"assetId":NSNull.null, @"txid":NSNull.null}) count] == transferCount, "The restored wallet lost its transfers");
     call(@"closeWallet", @{@"handle":handle});
     NSString *byteRestored = [base stringByAppendingPathComponent:@"byte-restored"];
     call(@"restoreBackup", @{@"dataDir":byteRestored, @"backupPath":byteBackup, @"password":@"smoke-test-password"});
@@ -270,6 +321,7 @@ int main(void) {
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring exported bytes");
     check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Address changed after restoring exported bytes");
+    check([call(@"listTransfers", @{@"handle":handle, @"assetId":NSNull.null, @"txid":NSNull.null}) count] == transferCount, "The wallet restored from bytes lost its transfers");
 
     // backupInfo, and restoreBackupBytes replacing the closed wallet (VSS restore).
     NSDictionary *info = call(@"backupInfo", @{@"handle":handle});

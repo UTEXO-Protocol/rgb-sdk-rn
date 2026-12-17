@@ -86,7 +86,7 @@ class RgbLibSessionStoreInstrumentationTest {
       fun rejected(values: Map<String, Any?>): RgbLibBridgeError =
         runCatching { call("send", send + values) }.exceptionOrNull() as RgbLibBridgeError
       val conflict = rejected(mapOf("invoice" to receive["invoice"], "amount" to "1"))
-      assertEquals("INVALID_CONFIG", conflict.code)
+      assertEquals("INVALID_PARAMS", conflict.code)
       assertEquals("Amount override does not match invoice", conflict.message)
       val soon = (System.currentTimeMillis() / 1000 + 300).toString()
       val expiring = call("receive", mapOf(
@@ -94,6 +94,38 @@ class RgbLibSessionStoreInstrumentationTest {
         "expirationTimestamp" to soon, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
       )) as Map<String, Any?>
       assertEquals("Invoice expires too soon", rejected(mapOf("invoice" to expiring["invoice"])).message)
+
+      // The identity reports the address reuse flags rgb-lib keeps for the wallet.
+      assertEquals(true, (identity as Map<*, *>)["reuseAddresses"])
+      assertEquals(false, identity["reuseColoredAddresses"])
+      // Batch begin: two recipients of one asset and one of another reach rgb-lib's
+      // sendBegin, which needs a connection (this test is offline). A blank invoice
+      // needs an amount; a recipient twice is refused before that.
+      fun blank() = (call("receive", mapOf(
+        "witness" to true, "assetId" to null, "amount" to null, "assignmentKind" to null,
+        "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
+      )) as Map<String, Any?>)["invoice"] as String
+      val blanks = listOf(blank(), blank(), blank())
+      assertEquals("Any", ((call("decodeInvoice", mapOf("invoice" to blanks[0])) as Map<*, *>)["assignment"] as Map<*, *>)["type"])
+      fun batchBegin(invoices: List<String>, assets: List<String>, amounts: List<String>): RgbLibBridgeError =
+        runCatching { call("sendBatchBegin", mapOf(
+          "invoices" to invoices, "assetIds" to assets, "amounts" to amounts,
+          "witnessAmountsSat" to invoices.map { "" }, "witnessBlindings" to invoices.map { "" }, "donation" to false, "feeRate" to "2",
+          "minConfirmations" to 1.0, "expirationTimestamp" to "", "senderTransportEndpoint" to "rpc://localhost:3000/json-rpc"
+        )) }.exceptionOrNull() as RgbLibBridgeError
+      val twoAssets = listOf("rgb:smoke-a", "rgb:smoke-a", "rgb:smoke-b")
+      assertEquals("WALLET_OFFLINE", batchBegin(blanks, twoAssets, listOf("1", "2", "3")).code)
+      batchBegin(blanks, twoAssets, listOf("1", "", "3")).let {
+        assertEquals("INVALID_PARAMS", it.code); assertEquals("Amount is required", it.message)
+      }
+      batchBegin(listOf(blanks[0], blanks[0]), listOf("rgb:smoke-a", "rgb:smoke-a"), listOf("1", "1")).let {
+        assertEquals("INVALID_PARAMS", it.code); assertEquals("Duplicate recipient", it.message)
+      }
+      assertEquals("WALLET_OFFLINE", bridgeCode { call("drainToBegin", mapOf("address" to address, "feeRate" to "2")) })
+      assertEquals("WALLET_OFFLINE", bridgeCode { call("refresh", mapOf(
+        "assetId" to null, "incomingStatuses" to listOf("WaitingCounterparty", "WaitingSafeHeight"),
+        "outgoingStatuses" to listOf("WaitingBroadcast", "WaitingConfirmations"), "skipSync" to true
+      )) })
 
       val signet = store.execute("openWallet", params + mapOf("dataDir" to root.resolve("signet").path, "network" to "signet")) as String
       val foreign = try {
@@ -125,6 +157,10 @@ class RgbLibSessionStoreInstrumentationTest {
       assertEquals("WALLET_PROFILE_MISMATCH", bridgeCode { store.execute("openWallet", legacyParams + ("network" to "signet")) })
       assertEquals("Invoice network does not match wallet", rejected(mapOf("invoice" to foreign["invoice"], "amount" to "5")).message)
 
+      // What only the backup holds: this wallet's transfers (its receives).
+      fun transferCount() = (call("listTransfers", mapOf("assetId" to null, "txid" to null)) as List<*>).size
+      val transfers = transferCount()
+      assertTrue("The receives are missing from history", transfers >= 5)
       val backup = root.resolve("backup.rgb").path
       call("backup", mapOf("backupPath" to backup, "password" to "smoke-test-password"))
       // exportBackup returns the same encrypted backup as bytes (base64) and leaves no temporary file.
@@ -138,6 +174,17 @@ class RgbLibSessionStoreInstrumentationTest {
       assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertEquals("WALLET_PROFILE_MISMATCH", bridgeCode { store.execute("openWallet", params + ("network" to "signet")) })
+      // Omitted reuse flags open with the wallet's own (core U1); a given one is strict and
+      // rgb-lib refuses it before it changes anything, so the next open works (core U3).
+      active = store.execute("openWallet", params - "reuseAddresses" + ("reuseColoredAddresses" to null)) as String
+      assertEquals(identity, call("getWalletIdentity"))
+      call("closeWallet"); active = null
+      val mismatch = runCatching { store.execute("openWallet", params + ("reuseAddresses" to false)) }.exceptionOrNull() as org.rgbtools.RgbLibException
+      assertEquals("RGB_LIB_WalletSettingMismatch", rgbLibErrorCode(mismatch))
+      val setting = org.json.JSONObject(rgbLibMessage(mismatch))
+      assertEquals(listOf("address_reuse_vanilla", "true", "false"), listOf("setting", "expected", "provided").map(setting::getString))
+      active = store.execute("openWallet", params) as String
+      call("closeWallet"); active = null
 
       // RGB Lib never opens or restores into another engine's storage. The RLN
       // side (RLN refusing RGB Lib storage) is checked in the combined app.
@@ -151,14 +198,14 @@ class RgbLibSessionStoreInstrumentationTest {
       store.execute("restoreBackup", restore)
       active = store.execute("openWallet", params + ("dataDir" to restore["dataDir"])) as String
       assertEquals(identity, call("getWalletIdentity"))
-      assertEquals(address, call("getAddress"))
+      assertEquals(transfers, transferCount())
       call("closeWallet"); active = null
       val byteRestore = mapOf("dataDir" to root.resolve("byte-restored").path, "backupPath" to byteBackup.path, "password" to "smoke-test-password")
       store.execute("restoreBackup", byteRestore)
       val replaced = params + ("dataDir" to byteRestore["dataDir"])
       active = store.execute("openWallet", replaced) as String
       assertEquals(identity, call("getWalletIdentity"))
-      assertEquals(address, call("getAddress"))
+      assertEquals(transfers, transferCount())
 
       // The VSS state lives with the wallet, and no restore brings back the one in a backup.
       fun vssState() = (call("backupInfo") as Map<*, *>)["vssState"]

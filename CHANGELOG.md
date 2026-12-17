@@ -5,8 +5,14 @@
 __changed__
 
 - Native rgb-lib is upstream rgb-lib 0.3.0-beta.8 (rgb-lib `5006b038`) on both platforms: Android uses rgb-lib-kotlin 0.3.0-beta.8.1 (`org.rgbtools:rgb-lib-android`; 0.3.0-beta.8 could not open any wallet on Android, `try_lock() not supported`), iOS rgb-lib-swift 0.3.0-beta.8 (it was the UTEXO build `0.3.0-beta.7-upstream-dev-bfa.8-bfa`). The iOS installer downloads the release's `rgb_libFFI.xcframework` and the `RgbLib.swift` of its commit, each checked against its SHA-256 in the manifest. Wallets are migrated when they first open and may not open with an older SDK afterwards. The native bridge version is now 12 (it was 11): run `npm run bindings:rgb-lib` and `pod install`, and rebuild the app.
-- `reuseAddresses` keeps its meaning and default `false`: it is this SDK's cached address, and wallets are opened with rgb-lib's address reuse (`addressReuseVanilla`, `addressReuseColoredAuto`) off, as every earlier wallet was created.
-- `drainTo` sends only the vanilla balance, as core's `WalletMaintenanceApi` says: every spendable vanilla UTXO to `address` in one transaction with no change, at `feeRate`. It called rgb-lib's `drainTo`, which also spends the colored UTXOs and so destroyed the wallet's RGB assets. With no vanilla bitcoin left after the fee it rejects with `INSUFFICIENT_FUNDS`. To spend the colored UTXOs too, use `drainWalletTo({ destroyAssets: true })`.
+- **Breaking:** the engine implements core's engine contract v2 (`contractVersion` is `'2'`); it needs `@utexo/rgb-sdk-core` with contract v2.
+- **Breaking:** RGB amounts are `bigint` in every result (`getAssetBalance`, `listAssets`, transfers, assignments, received mints, asset metadata supplies). Transfer `amountBaseUnits` is removed: `amount` is the exact `bigint`. RGB amount inputs take core's `AmountInput` (`number`, `bigint` or a decimal string) up to u64::MAX; an invalid one rejects with `INVALID_PARAMS`, its cause an `InvalidAmountError` naming the field. `AMOUNT_OVERFLOW` no longer applies to RGB amounts. Sat amounts (`getBtcBalance`, `SatBalance`) stay `number`.
+- **Breaking:** `reuseAddresses` is rgb-lib's `addressReuseVanilla` (default `false`): with it, `getAddress()` returns one address, and `rotateVanillaAddress()` rejects with `UNSUPPORTED_CAPABILITY`. The SDK's own cached address is gone. New `reuseColoredAddresses` (default `false`) is rgb-lib's `addressReuseColoredAuto`. rgb-lib records both at wallet creation: a wallet created with other values rejects on open with `NATIVE_ERROR` (`RGB_LIB_WalletSettingMismatch`). Wallets created by earlier versions have both off; an app that passed `reuseAddresses: true` must stop passing it for those wallets.
+- **Breaking:** `drainTo(params)` is core's v2 drain: rgb-lib's `drainTo`, which spends every UTXO, colored ones included, and so destroys the wallet's RGB assets. It requires `destroyAssets: true` (a missing flag rejects with `INVALID_PARAMS` before any native call). `beginEnd.drainToBegin` and `beginEnd.drainToEnd` are the two-step form.
+- `refresh(options)` takes core's `RefreshOptions`: `assetId` refreshes one asset, `filter` limits it to transfers in the given direction and status (`WaitingCounterparty`, `WaitingConfirmations`).
+- Receives (`blindReceive`, `witnessReceive`, `onchainReceive`) take `expirationTimestamp` (Unix seconds, in the future; it wins over `durationSeconds`) and `transportEndpoints` (non-empty; replaces the wallet's proxy for this invoice; not with `outOfBand`).
+- `issueAssetIfa` takes `linkRight`, `linkedFromContract` and `skipContractChecks`, passed to rgb-lib.
+- Sending a UDA on an invoice that names no assignment sends it as `NonFungible`; the amount must be 1 or absent.
 - `onchainSend` and `beginEnd.onchainSendBegin` read the invoice first and refuse one without a transport endpoint with `UNSUPPORTED_CAPABILITY` unless `outOfBand: true` is passed: rgb-lib 0.3.0-beta.8 would pay it out of band and keep the assets locked until `provideOutOfBandAck`. An invalid invoice now rejects with `INVALID_PARAMS` before anything is sent.
 - `getReceivedMint()` rejects with `NATIVE_ERROR` when several mints pay one recipient (an invoice with a `quota` above 1), as `RgbLibWeb` does.
 - VSS backups use secrets derived from the 64-byte BIP-39 seed of the mnemonic, with the domains of `wdk-wallet-rgb`: the signing key is `HMAC-SHA256("utexo-vss-signing-key-v1", seed)` and the backup password the hex of `HMAC-SHA256("utexo-vss-backup-password-v1", seed)`. The store id does not change. Backups made with the earlier phrase-derived key stay readable: `restoreFromVss()` restores one when there is no seed-key backup, and `getVssBackupInfo()` reports it with `legacyBackup: true`. An existing install that made the last old backup moves to the new key on its next `backupToVss()`; a wallet that did not upload or restore the old backup's current version gets `VSS_VERSION_CONFLICT` until it restores (or the user passes `replaceVersion`). An explicit `vss: { serverUrl, storeId, signingKey }` keeps its key and its phrase-derived password; such a backup does not restore from the mnemonic alone.
@@ -16,6 +22,7 @@ __changed__
 
 __added__
 
+- `onchainSendBatch(request)` and `beginEnd.onchainSendBatchBegin(request)` (ended by `onchainSendEnd`): one transaction paying several invoices (core's `OnchainSendBatchRequestModel`). Every invoice needs a transport endpoint; duplicate recipients, an asset that does not match the invoice and a past `expirationTimestamp` reject with `INVALID_PARAMS` before connecting.
 - `backupToVss({ replaceVersion })`: after a `VSS_VERSION_CONFLICT`, uploads over the server version from `getVssBackupInfo()`, when the user decides this wallet's state is the one to keep. A positive integer; the upload still conflicts if the server holds another version.
 - Types `RgbLibRnVssBackupInfo`, `RgbLibRnOfflineVssBackupInfo` and `RgbLibRnVssBackupOptions`.
 - rgb-lib 0.3.0-beta.8 receive options on `blindReceive`, `witnessReceive` and `onchainReceive`, with `RgbLibWeb`'s names and checks (type `RgbLibRnReceiveOptions`): `receiveAmountPolicy` (`Whatever`, the default and the earlier behaviour, `Exact` or `AtLeast`; the last two need an `amount`), `encryption` (`Required`, `Unsupported`, `Optional`; default rgb-lib's `Required`), `quota` (transfers the invoice takes, default 1) and, on a witness receive, `address` (reuse an earlier witness receive's address; this links the payments on-chain). A witness receive returns its `address`.
@@ -26,8 +33,7 @@ __added__
   - Out of band: `outOfBand: true` on a receive makes an invoice with no transport endpoint and needs no connection; on `onchainSend` and `beginEnd.onchainSendBegin` it pays such an invoice. `provideOutOfBandConsignment(consignment, { media })` (receiver) and `provideOutOfBandAck(recipientId)` (sender) complete the transfer.
   - `issueAssetBfa(params)` (mainnet needs `allowRecklessSchemas`), `link`, `linkBegin` and `linkEnd` (link an IFA or BFA asset to another contract).
   - `inspectPsbt(psbt)`, `getDescriptors()` (the descriptors of a wallet with a mnemonic hold its private keys).
-  - `drainWalletTo`, `drainWalletBegin` and `drainWalletEnd` (rgb-lib's `drainTo`: every UTXO, colored ones included, so the assets are destroyed and `destroyAssets: true` is required) and `deleteFailedTransfers` (rgb-lib's `deleteTransfers`).
-  - Types: `WalletRgbLibOnly`, `RgbLibRnSendOptions`, `RgbLibRnOutOfBandConsignmentOptions`, `RgbLibRnIssueAssetBfaParams`, `RgbLibRnPsbtInspection`, `RgbLibRnWalletDescriptors`, `RgbLibRnDrainParams`, `RgbLibRnDrainBeginResult`, `RgbLibRnDeleteTransfersParams`, `RgbLibRnLinkParams`, `RgbLibRnLinkBeginResult` and the consignment types of `RgbLibWeb` (`ConsignmentInspection`, `ConsignmentValidationResult`, `ValidateConsignmentParams`, `SpvProofFill` and the rest).
+  - Types: `WalletRgbLibOnly`, `RgbLibRnSendOptions`, `RgbLibRnOutOfBandConsignmentOptions`, `RgbLibRnIssueAssetBfaParams`, `RgbLibRnPsbtInspection`, `RgbLibRnWalletDescriptors`, `RgbLibRnLinkParams`, `RgbLibRnLinkBeginResult` and the consignment types of `RgbLibWeb` (`ConsignmentInspection`, `ConsignmentValidationResult`, `ValidateConsignmentParams`, `SpvProofFill` and the rest).
 
 - The default `signet` endpoints (public signet) are now the indexer `ssl://stage.electrs-signet.mint.utexo.com:60602` (it was `ssl://electrum.iriswallet.com:50033`) and the proxy `rpcs://sandbox.rgb-proxy.utexo.com/json-rpc`. The old proxy, `rpcs://staging.rgb-proxy.utexo.com/json-rpc`, no longer works: receives that used it failed with `RGB_LIB_NoValidTransportEndpoint`. Existing signet wallets that use the defaults switch to the new endpoints, for new invoices too. An invoice created earlier keeps its own proxy. Explicit endpoints and the other networks do not change. No native rebuild is needed.
 - The default VSS server is now UTEXO's dev server, `https://dev.vss-server.mint.utexo.com/vss`, on every network with a default, mainnet included, until there is a production one. The old default, core's `DEFAULT_VSS_SERVER_URL` (`https://vss-server.utexo.com/vss`), does not resolve. Do not keep your only backup on the dev server. Backups are not moved between servers: after the update, call `backupToVss()` again. To use an older backup on another server, set `vssUrl` to that server. VSS stays off by default on `regtest` and `signet_custom`.
@@ -247,17 +253,19 @@ __fixed__
 - **`listUnspents()` preserves native `utxo.exists`**, including `false`, instead of always reporting `true`.
 - iOS native error messages retain embedded quotes and the text after them, preserving underlying error details.
 
-__upgrade__
+**upgrade**
 
 - Rebuild the iOS or Android app after updating the native bindings; reloading Metro alone does not update the embedded RLN library. In an existing iOS SDK checkout, refresh the xcframework as described in the `1.0.0-beta.25` note below, since the download script skips an already-present framework.
 
 ## 1.0.0-beta.29
 
 __changed__
+
 - Bumped `@utexo/rgb-sdk-core` to **1.0.0-beta.8**.
 - **`lsp.receiveAsset()` no longer sends the on-chain asset id by default.** You name only what you are paid over Lightning; the LSP resolves the on-chain counterpart from its own convertible pairs, so a sender can pay in the canonical asset it already holds without that contract id ever being configured here. It comes back as `onchainAssetId`, with `converted` saying whether the two legs differ. Pass `onchainAsset: 'payout'` for the previous one-asset-end-to-end behaviour — also the only form LSPs predating convertible `/lightning_receive` accept.
 
 __added__
+
 - Re-exports for the new LSP surface in core, so it is reachable from `@utexo/rgb-sdk-rn` directly:
   - `lsp.quoteAddress()` — everything `payAddress` does except paying.
   - `lsp.discoverAddress()` / `lsp.listPayableAssets()` — what an address can be paid in, from LNURL discovery, with tickers and precisions.
@@ -271,33 +279,39 @@ __added__
 ## 1.0.0-beta.28
 
 __changed__
+
 - Bumped RLN native bindings to **v0.11.0-beta.3** (from `0.10.0-beta.3`) — iOS xcframework and the Maven artifact `com.utexo:rgb-lightning-node-android`.
 - The binding merged the txid-filtered list calls into the general ones: `listTransactionsByTxid(txid, skipSync)` → `listTransactions(skipSync, txid)`, `listTransfersByTxid(txid)` → `listTransfers(assetId, txid)`, with `assetId` now nullable. The native layers were rewired accordingly; **the JS surface is unchanged** — `listTransactionsByTxid()` / `listTransfersByTxid()` / `listTransfers()` keep working exactly as before, and `listTransfers()` with no asset id now passes `null` instead of an empty string.
 
 __added__
+
 - Linked-asset fields on IFA assets, surfaced by `rlnListAssets` and `rlnIssueAssetIfa`: `issuanceLinkRightOutpoint` (`{ txid, vout }`), `linkedFromAssetId`, `linkedToAssetId` (`RlnAssetIfa` in `src/binding/rln-types.ts`).
 - `proxyRecipientId` on transfers (`RlnTransfer`) and on the decoded RGB invoice (`RlnDecodeRgbInvoiceResponse`) — the recipient id as registered with the proxy, which may differ from `recipientId`.
 
 Both live on the raw `Rln*` binding types only; they do not reach the `UTEXOWallet` return types until `@utexo/rgb-sdk-core` declares them.
 
-__not wired yet__
+**not wired yet**
+
 - `assetLink(SdkAssetLinkRequest)` (link a child asset to a parent) and the new `issuanceType` field on the IFA issuance request (`Legacy` / `LinkRightOnly` / `LinkedFromParent`) exist in `0.11.0-beta.3` but are not exposed through the TurboModule yet.
 - `Payment.description` and `LnInvoiceRequest.description` are likewise available in the binding but not bridged (the bridge does not surface `descriptionHash` either).
 
 ## 1.0.0-beta.27
 
 __changed__
+
 - Bumped `@utexo/rgb-sdk-core` to **1.0.0-beta.7**. `LspGetInfoResponse` gains optional `host`/`port` fields (P2P address, additive-only contract).
 - **`createLsp()` no-arg form now discovers peer host and port from `GET /get_info`** instead of taking the hostname from `lspBaseUrl` and defaulting the port to `9735`. Falls back to the HTTP hostname and the `peerPort` argument only when the LSP publishes no address.
 
 ## 1.0.0-beta.26
 
 __changed__
+
 - Bumped RLN native bindings to **v0.10.0-beta.3** (from `0.9.0-beta.3`). The only binding API change is a new `RlnError.FailedVssInit` variant, so no call sites moved.
 - **Native errors now carry the real reason instead of a generic category message.** Previously every node-state conflict surfaced as `"conflict with current node state"`, no matter whether the wallet already had enough UTXOs, the node was already initialized, fees could not be estimated, or the network did not match. The `RlnError` variants now carry the underlying `APIError` display string, so the rejection reaching JS has the actual message (e.g. `"wallet has enough allocations available"`) while `error.code` keeps the category (`Conflict`, `NotFound`, `InsufficientFunds`, …). Note the category is still coarse — `AllocationsAlreadyAvailable`, `NetworkMismatch`, `CannotEstimateFees` and friends all remain `Conflict`, distinguishable only by message.
 - **iOS `errorCode` is now the error category, not `"RlnError"`.** `RgbSwiftHelper` derived the code from the Swift type name, which for a UniFFI enum is just the enum itself, so every RLN failure reached JS as `code: "RlnError"`. It now reports the case name, matching what Android already reported.
 
 __fixed__
+
 - Conflict-retry paths (`rlnInitNode`, `rlnUnlockNode`, `rlnUnlockNodeWithExternalSigner`) no longer depend on the word "conflict" appearing in the message. With the richer messages from `0.10.0-beta.3` the old text match would have stopped firing, silently dropping the init/unlock retry on both platforms; detection now keys off the error category.
 
 ---
@@ -305,6 +319,7 @@ __fixed__
 ## 1.0.0-beta.25
 
 __added__
+
 - **`verifyMessage(message, signature)`** on `UTEXOWallet` — previously threw "not implemented", now backed by the native `verifyMessage`. Verification is always against the node's own key; passing `accountXpub` throws rather than silently ignoring it.
 - **`rotateVanillaAddress()`** on `UTEXOWallet` — previously threw "not implemented", now backed by the native `rotateAddress`. (`rotateColoredAddress()` still throws — the binding has no colored equivalent.)
 - **`listTransactionsByTxid(txid, skipSync?)`** and **`listTransfersByTxid(txid)`** on `UTEXOWallet` — filter to a single txid instead of listing full history.
@@ -312,11 +327,13 @@ __added__
 - **`pendingBlinded`** on `RlnUnspent` — blinded assignments awaiting a matching incoming transfer.
 
 __changed__
+
 - Bumped RLN native bindings to **v0.9.0-beta.3** (from `0.6.0-beta.2`).
 - **`NativeExternalRLNSigner` now uses a disk-backed VLS store** (`NativeExternalSigner.newWithStorage`) rooted at the node's `storageDirPath`. The previous ephemeral signer lost all VLS channel state on process restart: it could re-derive channel keys from the seed but could not validate commitment state it never tracked, so payments over channels restored from LDK persistence failed validation and force-closed the channel. Existing deployments start with an empty store, so behaviour is no worse than before and correct from the next restart on. No caller changes required — `UTEXOWallet` injects the path.
 - **`IRLNSigner.initNode`/`unlockNode` take an optional trailing `storageDirPath`.** Existing implementations that ignore it keep compiling; custom signers that persist state should thread it through.
 
-__note__
+**note**
+
 - `scripts/download-rln-bindings.js` skips the download when `ios/RGBLightningNode.xcframework` already exists, so upgrading in an existing checkout requires `rm -rf ios/RGBLightningNode.xcframework` before `postinstall` — otherwise iOS keeps running the old framework against the new Android binding.
 
 ---
@@ -324,18 +341,21 @@ __note__
 ## 1.0.0-beta.17
 
 __added__
+
 - **`apayNewWithAddress(hostNodeId, username, domain)`** on `UTEXOWallet` — registers an async-payment hash pool together with a Lightning Address attestation (`address_sig`). Required for APay hash-substitution resistance; works with password and external signers. Native bridge: `rlnApayNewWithAddress` on iOS and Android.
 - **`UtexoLsp.refillHashPool()`** — tops up the APay hash pool with a fresh attested batch when `unusedHashes` runs low.
 - **`ApayInvoiceProof`** / **`ApayMerkleProofElement`** types — Merkle proof returned on LNURL-pay callbacks so payers can verify the payment hash before paying.
 - Per-network default `lspBaseUrl` — `network: 'utexo'` resolves to `https://lsp-signet.utexo.com` when `lspBaseUrl` is omitted. Helpers in `src/wallet/network-defaults.ts`: `getDefaultLspBaseUrl(network)` and `resolveLspBaseUrl(network, lspBaseUrl?)` (throws when neither an explicit value nor a network default exists).
 
 __changed__
+
 - **`UtexoLsp.enableLightningAddress()`** — now polls the LSP for a provisioned username/domain (`getLightningAddressByPubkey`), then registers a single attested batch via `apayNewWithAddress` (no bootstrap `apayNew` first — avoids `invalid_hash_batch` overflow). Returns `unusedHashes`, `nextIndexExpected`, and `refillBatchSize` from the pool response.
 - **`createLsp()`** — auto-wires virtual channels: fetches the LSP pubkey (`GET /get_info`), sets `enableVirtualChannelsV0: true`, and adds that pubkey to `virtualPeerPubkeys`. Callers no longer need to fetch the LSP pubkey manually for LSP-backed virtual channels.
 - **`UtexoLSPClient`** — explicit snake_case wire mapping for `getLightningAddressByPubkey` (`recipient_pubkey`, `address_sig`) and LNURL-pay callbacks (`proof` → `ApayInvoiceProof`). Fixes fields that were `undefined` against utexo-lsp >= 0.6.
 - Bumped RLN native bindings to **v0.6.0-beta.2** (from `0.6.0-beta.1`).
 
-__breaking__
+**breaking**
+
 - **`createLsp()` must be called before `init()`/`reinit()`** — virtual-channel params are baked into the node at init time. Calling `createLsp()` after the node exists throws. Update any `init() → createLsp()` ordering to `createLsp() → init()`.
 
 ---
@@ -343,11 +363,13 @@ __breaking__
 ## 1.0.0-beta.14
 
 __added__
+
 - Plain BTC Lightning invoices — `createLightningInvoice` now accepts requests without `asset` (`RlnCreateLightningInvoiceRequestModel`).
 - `listChannels` returns previously missing fields on both platforms: `status`, `nextOutboundHtlcLimitMsat`, `nextOutboundHtlcMinimumMsat`, `peerAlias`, `shortChannelId`, `virtualOpenMode` (host-side only).
 - Canonical enum unions: `RlnTransactionType`, `RlnChannelStatus`.
 
 __fixed__
+
 - iOS/Android enum case divergence — enum-as-string results normalized at the `RLNBinding` boundary (`rlnInvoiceStatus`, `rlnSendPayment`, `rlnKeysend`, channel `status`, `transactionType`). Fixes settlement polling stuck on `Pending` on iOS.
 - `listTransactions` — transaction types no longer collapse to `'User'`; native values map correctly onto core `TransactionType`.
 - `UtexoLsp.receiveAsset` — sends the LN invoice's remaining lifetime as `durationSeconds`; full expiry failed utexo-lsp's expiry-match validation (HTTP 400) on slow invoice creation.
@@ -355,6 +377,7 @@ __fixed__
 - iOS build error in `Rgb.mm` — `bitcoindRpcPort` nullability conflict with the codegen protocol.
 
 __changed__
+
 - `UtexoLSPClient` (`getInfo`, `lightningReceive`, `onchainSend`) — strict snake_case wire parsing, defensive fallback chains removed.
 
 ---
@@ -362,6 +385,7 @@ __changed__
 ## 1.0.0-beta.13
 
 __added__
+
 - `virtualPeerPubkeys` param on `UTEXOWalletNodeParams` / `IRLNNodeCreateParams` — host-key allowlist for inbound virtual channel acceptance. Pass `null` or `[]` for permissive mode (accept from any host); pass a list of pubkeys to restrict to specific hosts. Wired through the full native stack: `NativeRgb.ts` spec → `RLNBinding` → `RgbModule.kt` (Android) and `RgbSwiftHelper.swift` (iOS).
 - `docs/virtual-channels.md` — full reference for virtual channels: roles, open/payment/close flows, no-user-value predicate, allowlist semantics, and SDK usage examples.
 - Virtual Channels section in `Readme.md` with setup snippet, channel readiness poll, and payment example.
@@ -371,6 +395,7 @@ __added__
 ## 1.0.0-beta.12
 
 __added__
+
 - **VSS (Versioned Storage Service)** — encrypted remote node backup. New `UTEXOWalletNodeParams` fields: `vssUrl`, `vssAllowHttp`, `vssAllowEmptyRestore`. New method `vssClearFence(password)` to release the single-writer fence lock during restore on a new device.
 - **LSP integration** — `UtexoLsp` composed flow class (connect, wait for channel, receive/send asset, Lightning Address). Created via `wallet.createLsp(peer?)`. Raw HTTP client exposed as `lsp.http` (`UtexoLSPClient`). New types: `LspPeer`, `LspChannel`, `LspAssetConfig`. New `UTEXOWalletNodeParams` fields: `lspBaseUrl`, `lspBearerToken`.
 - **Async payments (APay)** — HODL-invoice–based offline receive. New methods: `apayNew(hostNodeId)`, `createHodlInvoice(params)`, `claimHodlInvoice(paymentHash, preimage)`, `cancelHodlInvoice(paymentHash)`, `listPaymentsRaw()`.
@@ -381,6 +406,7 @@ __added__
 - `docs/lsp.md` and `docs/async-payments.md`.
 
 __changed__
+
 - Bumped RLN bindings to `v1.0.0-beta.12`.
 - Internal refactor: removed legacy `WalletManager` abstraction; `UTEXOWallet` is now the sole public wallet class.
 - `listUnspents` updated to reflect latest RLN response shape.
@@ -391,6 +417,7 @@ __changed__
 ## 1.0.0-beta.10
 
 __added__
+
 - **`UTEXOWallet`** — new high-level wallet class implementing both `IWalletManager` and `IUTEXOProtocol`, backed by an on-device RLN (RGB Lightning Node). Replaces the old rgb-lib-backed `UTEXOWallet`.
 - **`RLNManager` / `RLNBinding`** — native bridge layer exposing the full RLN node lifecycle (`rlnCreateNode`, `rlnShutdown`, `rlnDestroyNode`, all channel / payment / RGB operations) to TypeScript.
 - **`IRLNSigner` + two implementations** — `PasswordRLNSigner` (password-based init/unlock) and `NativeExternalRLNSigner` (BIP39 seed, no password stored in memory), with a shared `IRLNUnlockParams` connection type.
@@ -398,6 +425,7 @@ __added__
 - **iOS / Android native bridge** (`Rgb.mm` / `RgbSwiftHelper.swift` / `RgbModule.kt`) expanded with ~60 new RLN methods. `RlnNodeStore` handles per-node lifecycle including `SHUTDOWN → INITIALIZED` restart on both platforms.
 
 __changed__
+
 - Old rgb-lib-backed `UTEXOWallet` removed; `src/index.ts` updated accordingly.
 - README fully rewritten to document `UTEXOWallet`, both signers, lifecycle phases, method reference, and core workflows.
 

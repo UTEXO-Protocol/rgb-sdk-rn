@@ -240,9 +240,10 @@ Wallet options are set in the constructor only:
 | ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `witnessVersion`        | `'taproot'` | Or `'segwit-v0'`                                                                                                                                                                                                                                                                      |
 | `maxAllocationsPerUtxo` | `5`         |                                                                                                                                                                                                                                                                                       |
-| `reuseAddresses`        | `false`     | Return one pinned address instead of a new one on each call                                                                                                                                                                                                                           |
-| `vssUrl`                | UTEXO       | VSS backup server; UTEXO's dev server by default (see [Cloud backup](#cloud-backup-vss)), off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                                   |
-| `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the seed; not with `vssUrl`. Its backups do not restore from the mnemonic alone (see [Cloud backup](#cloud-backup-vss)) |
+| `reuseAddresses`        | `false`     | rgb-lib's `addressReuseVanilla`: `getAddress()` returns one address, and `rotateVanillaAddress()` rejects. Fixed when the wallet is created: another value later rejects on open                                                                                                      |
+| `reuseColoredAddresses` | `false`     | rgb-lib's `addressReuseColoredAuto`. Fixed when the wallet is created, like `reuseAddresses`                                                                                                                                                                                          |
+| `vssUrl`                | UTEXO       | VSS backup server; UTEXO's dev server by default (see [Cloud backup](#cloud-backup-vss)), off on `regtest` and `signet_custom`; `null` turns VSS off                                                                                                                                  |
+| `vss`                   | derived     | An explicit VSS identity `{ serverUrl, storeId, signingKey }` instead of the one derived from the seed; not with `vssUrl`. Its backups do not restore from the mnemonic alone (see [Cloud backup](#cloud-backup-vss))                                                                 |
 | `allowRecklessSchemas`  | `false`     | rgb-lib's setting. rgb-lib does not allow IFA and BFA on `mainnet`, so with `false` a mainnet wallet opens with NIA, UDA and CFA only and the IFA and BFA operations reject with `UNSUPPORTED_CAPABILITY`. `true` opens it with every schema. Other networks always have every schema |
 
 The second constructor argument is the keys: a mnemonic string, a sync or async reader, an object with `getMnemonic()`, or account public keys alone for a watch-only wallet.
@@ -274,16 +275,16 @@ All methods are async except `getNetwork()`, `isDisposed()` and the `capabilitie
 
 **Bitcoin**
 
-| Method                    | Description                                       |
-| ------------------------- | ------------------------------------------------- |
-| `getAddress()`            | The current BTC receive address                   |
-| `rotateVanillaAddress()`  | A new BTC receive address                         |
-| `getBtcBalance(options?)` | Vanilla and colored BTC balances                  |
-| `listUnspents(options?)`  | The wallet's UTXOs with their RGB allocations     |
-| `createUtxos(params)`     | Creates UTXOs to receive RGB assets on            |
-| `sendBtc(params)`         | Sends BTC; returns the txid                       |
-| `estimateFeeRate(blocks)` | Fee rate for confirmation within `blocks`         |
-| `drainTo(params)`         | Sends the whole vanilla BTC balance to an address |
+| Method                    | Description                                                                             |
+| ------------------------- | --------------------------------------------------------------------------------------- |
+| `getAddress()`            | The current BTC receive address                                                         |
+| `rotateVanillaAddress()`  | A new BTC receive address                                                               |
+| `getBtcBalance(options?)` | Vanilla and colored BTC balances                                                        |
+| `listUnspents(options?)`  | The wallet's UTXOs with their RGB allocations                                           |
+| `createUtxos(params)`     | Creates UTXOs to receive RGB assets on                                                  |
+| `sendBtc(params)`         | Sends BTC; returns the txid                                                             |
+| `estimateFeeRate(blocks)` | Fee rate for confirmation within `blocks`                                               |
+| `drainTo(params)`         | Sends every UTXO to an address; destroys the RGB assets, so needs `destroyAssets: true` |
 
 **RGB assets**
 
@@ -297,13 +298,14 @@ All methods are async except `getNetwork()`, `isDisposed()` and the `capabilitie
 
 **Receive and send**
 
-| Method                     | Description                                                           |
-| -------------------------- | --------------------------------------------------------------------- |
-| `onchainReceive(params)`   | Creates an invoice; witness by default (`witness: false` for blinded) |
-| `witnessReceive(params)`   | Creates a witness invoice                                             |
-| `blindReceive(params)`     | Creates a blinded invoice                                             |
-| `decodeRGBInvoice(params)` | Reads an invoice's asset, amount, recipient and expiry                |
-| `onchainSend(params)`      | Pays an invoice; returns the txid                                     |
+| Method                      | Description                                                           |
+| --------------------------- | --------------------------------------------------------------------- |
+| `onchainReceive(params)`    | Creates an invoice; witness by default (`witness: false` for blinded) |
+| `witnessReceive(params)`    | Creates a witness invoice                                             |
+| `blindReceive(params)`      | Creates a blinded invoice                                             |
+| `decodeRGBInvoice(params)`  | Reads an invoice's asset, amount, recipient and expiry                |
+| `onchainSend(params)`       | Pays an invoice; returns the txid                                     |
+| `onchainSendBatch(request)` | Pays several invoices in one transaction                              |
 
 **History**
 

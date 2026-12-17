@@ -18,7 +18,7 @@ export const DEFAULT_INDEXER_URLS: Readonly<
   Record<DefaultEndpointNetwork, string>
 > = Object.freeze({
   ...CORE_DEFAULT_INDEXER_URLS,
-  mainnet: 'ssl://electrs-01.utexo.com:50002',
+  mainnet: 'ssl://electrum.iriswallet.com:50003',
   utexo: 'https://dev.esplora-01.mint.utexo.com',
   signet: 'ssl://stage.electrs-signet.mint.utexo.com:60602',
 });

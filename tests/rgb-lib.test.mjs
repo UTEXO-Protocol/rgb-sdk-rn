@@ -2721,7 +2721,7 @@ test('RGB_L1 fills a missing indexer and proxy from the network defaults', () =>
   assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'electrum');
   assert.equal(
     DEFAULT_INDEXER_URLS.mainnet,
-    'ssl://electrs-01.utexo.com:50002'
+    'ssl://electrum.iriswallet.com:50003'
   );
   assert.equal(
     DEFAULT_TRANSPORT_ENDPOINTS.mainnet,

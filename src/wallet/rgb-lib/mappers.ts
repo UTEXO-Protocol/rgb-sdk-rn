@@ -36,7 +36,7 @@ import type {
   WalletUnspent,
 } from '../wallet-api';
 import { WalletBackendError } from '../wallet-errors';
-import { safeAmount, safeNumber, u64 } from './amounts';
+import { nativeU64, safeAmount, safeNumber, u64 } from './amounts';
 
 export function known<T extends string>(
   value: string,
@@ -53,7 +53,16 @@ export function known<T extends string>(
   }
   return value as T;
 }
+/** An RGB balance: exact base units. */
 export function balance(value: NativeBalance) {
+  return {
+    settled: nativeU64(value.settled, 'settled'),
+    future: nativeU64(value.future, 'future'),
+    spendable: nativeU64(value.spendable, 'spendable'),
+  };
+}
+/** A BTC balance of one keychain: sats, which fit a safe number. */
+export function satBalance(value: NativeBalance) {
   return {
     settled: safeAmount(value.settled, 'settled'),
     future: safeAmount(value.future, 'future'),
@@ -81,14 +90,7 @@ export function assignment(value: NativeAssignment): WalletAssignment {
         undefined,
         'RGB_L1'
       );
-    const amountBaseUnits = u64(value.amount, 'assignment');
-    return {
-      type,
-      amountBaseUnits,
-      ...(BigInt(amountBaseUnits) <= BigInt(Number.MAX_SAFE_INTEGER) && {
-        amount: Number(amountBaseUnits),
-      }),
-    };
+    return { type, amount: nativeU64(value.amount, 'assignment') };
   }
   if (value.amount !== null)
     throw new WalletBackendError(
@@ -128,11 +130,8 @@ function transferAmount(
   const incoming =
     kind === 'Issuance' || kind === 'ReceiveBlind' || kind === 'ReceiveWitness';
   const got = incoming ? assignments.filter((a) => a.type === 'Fungible') : [];
-  if (got.length)
-    return got.reduce((sum, a) => sum + BigInt(a.amountBaseUnits!), 0n);
-  return requested?.type === 'Fungible'
-    ? BigInt(requested.amountBaseUnits!)
-    : undefined;
+  if (got.length) return got.reduce((sum, a) => sum + a.amount!, 0n);
+  return requested?.type === 'Fungible' ? requested.amount : undefined;
 }
 export function transfer(value: NativeTransfer): WalletTransfer {
   const assignments = value.assignments.map(assignment);
@@ -163,12 +162,7 @@ export function transfer(value: NativeTransfer): WalletTransfer {
     kind,
     requestedAssignment,
     assignments,
-    ...(total !== undefined && {
-      amountBaseUnits: total.toString(),
-      ...(total <= BigInt(Number.MAX_SAFE_INTEGER) && {
-        amount: Number(total),
-      }),
-    }),
+    ...(total !== undefined && { amount: total }),
     txid: value.txid ?? undefined,
     recipientId: value.recipientId ?? undefined,
     receiveUtxo: value.receiveUtxo ?? undefined,
@@ -246,7 +240,7 @@ export function nia(value: NativeAsset): AssetNIA {
   return {
     ...baseAsset(value),
     ticker: required(value.ticker, 'ticker'),
-    issuedSupply: safeAmount(
+    issuedSupply: nativeU64(
       required(value.issuedSupply, 'issuedSupply'),
       'issuedSupply'
     ),
@@ -257,12 +251,12 @@ export function ifa(value: NativeAsset): AssetIfa {
   return {
     ...baseAsset(value),
     ticker: required(value.ticker, 'ticker'),
-    initialSupply: safeAmount(
+    initialSupply: nativeU64(
       required(value.initialSupply, 'initialSupply'),
       'initialSupply'
     ),
-    maxSupply: safeAmount(required(value.maxSupply, 'maxSupply'), 'maxSupply'),
-    knownCirculatingSupply: safeAmount(
+    maxSupply: nativeU64(required(value.maxSupply, 'maxSupply'), 'maxSupply'),
+    knownCirculatingSupply: nativeU64(
       required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
       'knownCirculatingSupply'
     ),
@@ -273,7 +267,7 @@ export function cfa(value: NativeAsset): AssetCFA {
   known(value.schema, ['Cfa'], 'asset schema');
   return {
     ...baseAsset(value),
-    issuedSupply: safeAmount(
+    issuedSupply: nativeU64(
       required(value.issuedSupply, 'issuedSupply'),
       'issuedSupply'
     ),
@@ -304,7 +298,7 @@ export function receivedMint(
     assetId: value.assetId,
     opid: value.opid,
     lockId: value.lockId,
-    amount: u64(value.amount, 'amount'),
+    amount: nativeU64(value.amount, 'amount'),
     beforeBlock: u64(value.beforeBlock, 'beforeBlock'),
     evmChainId: u64(value.evmChainId, 'evmChainId'),
     bridgeContract: value.bridgeContract,
@@ -322,9 +316,12 @@ export function assetMetadata(value: NativeAssetMetadata): AssetMetadata {
     ticker: value.ticker ?? undefined,
     details: value.details ?? undefined,
     timestamp: safeNumber(value.timestamp, 'timestamp'),
-    initialSupply: value.initialSupply,
-    maxSupply: value.maxSupply,
-    knownCirculatingSupply: value.knownCirculatingSupply,
+    initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
+    maxSupply: nativeU64(value.maxSupply, 'maxSupply'),
+    knownCirculatingSupply: nativeU64(
+      value.knownCirculatingSupply,
+      'knownCirculatingSupply'
+    ),
     rejectListUrl: value.rejectListUrl ?? undefined,
     linkedFromContract: value.linkedFromContract ?? undefined,
     linkedToContract: value.linkedToContract ?? undefined,
@@ -363,7 +360,10 @@ export function bfa(value: NativeAsset): AssetBfa {
   return {
     ...baseAsset(value),
     ticker: required(value.ticker, 'ticker'),
-    knownCirculatingSupply: safeAmount(
+    ...(value.initialSupply !== null && {
+      initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
+    }),
+    knownCirculatingSupply: nativeU64(
       required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
       'knownCirculatingSupply'
     ),

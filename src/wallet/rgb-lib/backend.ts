@@ -2,11 +2,14 @@ import { isEngineError } from '@utexo/rgb-sdk-core';
 import { decodeNativeBase64, encodeBase64 } from './base64';
 import type {
   CreateUtxosBeginRequestModel,
+  DrainToParams,
   EstimateFeeResult,
   InflateAssetIfaRequestModel,
   IPsbtSigning,
   Network,
+  OnchainSendBatchRequestModel,
   OnchainSendRequestModel,
+  RefreshOptions,
   RefreshTransfersResult,
   SendBtcBeginRequestModel,
 } from '@utexo/rgb-sdk-core';
@@ -24,7 +27,6 @@ import type { ResolvedRgbLibKeys, RgbLibRnKeys } from './key-provider';
 import type {
   OnchainWalletBackend,
   RgbLibRnBeginEndFlows,
-  RgbLibRnDrainParams,
   RgbLibRnLinkParams,
   RgbLibRnOfflineVssBackupInfo,
   RgbLibRnVssBackupInfo,
@@ -79,7 +81,7 @@ import type {
   RgbLibRnOptions,
   RgbLibRnParams,
 } from './config';
-import { feeRate, issuanceAmounts, u64 } from './amounts';
+import { feeRate, issuanceAmounts, rgbAmount, u64 } from './amounts';
 import * as map from './mappers';
 import { bytesInput, mediaInput } from './consignment';
 import {
@@ -144,13 +146,66 @@ function definedOnly<T extends object>(value: T): T {
   ) as T;
 }
 
+/** `refresh()` options for native: no filter refreshes every pending transfer. */
+interface RefreshInput {
+  assetId: string | null;
+  incoming: string[];
+  outgoing: string[];
+}
+const REFRESH_ALL: RefreshInput = { assetId: null, incoming: [], outgoing: [] };
+const REFRESH_STATUSES = ['WaitingCounterparty', 'WaitingConfirmations'];
+
+/**
+ * `refresh()`'s `assetId` and `filter` (core `RefreshOptions`): each filter
+ * entry is a status rgb-lib can refresh by and a direction.
+ */
+function refreshInput(options: RefreshOptions | undefined): RefreshInput {
+  const assetId =
+    options?.assetId === undefined
+      ? null
+      : nullableString(options.assetId, 'assetId');
+  const filter: unknown = options?.filter;
+  if (filter === undefined) return { ...REFRESH_ALL, assetId };
+  if (!Array.isArray(filter))
+    throw new ValidationError('filter must be an array', 'filter');
+  const incoming: string[] = [];
+  const outgoing: string[] = [];
+  filter.forEach((entry: unknown, i) => {
+    const { status, incoming: inbound } = (entry ?? {}) as {
+      status?: unknown;
+      incoming?: unknown;
+    };
+    if (typeof status !== 'string' || !REFRESH_STATUSES.includes(status))
+      throw new ValidationError(
+        `filter[${i}].status must be one of ${REFRESH_STATUSES.join(', ')}`,
+        `filter[${i}].status`
+      );
+    if (typeof inbound !== 'boolean')
+      throw new ValidationError(
+        `filter[${i}].incoming must be a boolean`,
+        `filter[${i}].incoming`
+      );
+    (inbound ? incoming : outgoing).push(status);
+  });
+  return { assetId, incoming, outgoing };
+}
+
 /** One native refresh, mapped; shared by `refresh` and its compat aliases. */
 async function refreshed(
   native: Spec,
   handle: string,
-  skipSync: boolean
+  skipSync: boolean,
+  input: RefreshInput = REFRESH_ALL
 ): Promise<RefreshTransfersResult> {
-  return refreshResult(await native.refresh(handle, skipSync));
+  return refreshResult(
+    await native.refresh(
+      handle,
+      skipSync,
+      input.assetId,
+      input.incoming,
+      input.outgoing
+    )
+  );
 }
 
 /** The native refresh list as the public refresh result. */
@@ -191,7 +246,7 @@ const sendBtcInput = (params: SendBtcBeginRequestModel) => ({
 });
 
 const inflateInput = (params: InflateAssetIfaRequestModel) => ({
-  amounts: params.inflationAmounts.map((n) => u64(n, 'inflationAmount', true)),
+  amounts: issuanceAmounts([], params.inflationAmounts).inflationAmounts,
   feeRate: feeRate(params.feeRate),
   minConfirmations: integer(
     params.minConfirmations ?? 1,
@@ -213,7 +268,9 @@ function sendInput(operation: string, params: OnchainSendRequestModel) {
     );
   return {
     amount:
-      params.amount === undefined ? null : u64(params.amount, 'amount', true),
+      params.amount === undefined
+        ? null
+        : rgbAmount(params.amount, 'amount', true),
     witnessAmount: params.witnessData
       ? u64(params.witnessData.amountSat, 'witness amount', true)
       : null,
@@ -302,79 +359,172 @@ function importContractInput(contract: unknown, options: unknown) {
 const RECEIVE_AMOUNT_POLICIES = ['Whatever', 'Exact', 'AtLeast'] as const;
 const ENCRYPTIONS = ['Required', 'Unsupported', 'Optional'] as const;
 
-/** More bitcoin than will ever exist, in sats: a send of it reports what is available. */
-const ALL_SATS = 2_100_000_000_000_000n;
-
 /**
- * The amount that sends every spendable vanilla UTXO to `address` with no
- * change: rgb-lib has no vanilla-only drain. A dry run of more than the
- * wallet holds gives rgb-lib's `needed` and `available`, so the fee of
- * spending them all; a dry run of `available - fee` checks it, and a change
- * output left by a fee estimate that differs is added to the amount. Runs
- * inside the queue, so it calls native directly.
+ * Core's consent to destroy the assets: `drainTo` and `drainToBegin` reject
+ * with `INVALID_PARAMS` unless `destroyAssets` is `true`, before any other
+ * check (watch-only, state, network). Thrown synchronously, which the guarded
+ * group turns into the rejection.
  */
-async function vanillaDrainAmount(
-  native: Spec,
-  handle: string,
-  address: string,
-  rate: string
-): Promise<string> {
-  const fail = (code: 'INSUFFICIENT_FUNDS' | 'INVALID_NATIVE_RESPONSE') =>
-    new WalletBackendError(
-      code,
-      code === 'INSUFFICIENT_FUNDS'
-        ? 'No vanilla bitcoin is left to drain after the fee'
-        : 'Could not size the vanilla drain',
-      'drainTo',
-      'RGB_L1'
-    );
-  let amount = ALL_SATS;
-  // The last amount a dry run built a PSBT for: a fallback if adding its
-  // change back makes the send too large (the fee estimates disagree).
-  let built: bigint | undefined;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const run = await native.sendBtcDryRun(
-      handle,
-      address,
-      amount.toString(),
-      rate
-    );
-    if (typeof run?.psbt !== 'string') {
-      if (built !== undefined) return built.toString();
-      if (typeof run?.needed !== 'string' || typeof run?.available !== 'string')
-        throw fail('INVALID_NATIVE_RESPONSE');
-      const fee = BigInt(u64(run.needed, 'needed')) - amount;
-      const next = BigInt(u64(run.available, 'available')) - fee;
-      if (fee <= 0n || next >= amount) throw fail('INVALID_NATIVE_RESPONSE');
-      if (next <= 0n) throw fail('INSUFFICIENT_FUNDS');
-      amount = next;
-      continue;
-    }
-    const outputs = (await native.inspectPsbt(handle, run.psbt)).outputs;
-    // The payment itself may go to one of the wallet's own addresses.
-    const paid = outputs.findIndex((o) => BigInt(o.amountSat) === amount);
-    if (paid < 0) throw fail('INVALID_NATIVE_RESPONSE');
-    const change = outputs
-      .filter((o, i) => o.isMine && i !== paid)
-      .reduce((sum, o) => sum + BigInt(o.amountSat), 0n);
-    if (change === 0n) return amount.toString();
-    built = amount;
-    amount += change;
-  }
-  if (built !== undefined) return built.toString();
-  throw fail('INVALID_NATIVE_RESPONSE');
-}
-
-/** `drainWallet*` input: the destroyed assets must be acknowledged. */
-function drainInput(params: RgbLibRnDrainParams) {
-  if (params.destroyAssets !== true)
+function drainConsent(params: unknown): void {
+  if ((params as { destroyAssets?: unknown } | null)?.destroyAssets !== true)
     throw new ValidationError(
-      'drainWalletTo spends the colored UTXOs too and destroys their RGB assets; pass destroyAssets: true',
+      'drainTo spends every UTXO, colored ones included, and destroys every RGB asset of the wallet; pass destroyAssets: true',
       'destroyAssets'
     );
+}
+
+/** `drainTo` / `drainToBegin` input, after {@link drainConsent}. */
+function drainInput(params: DrainToParams) {
   if (typeof params.address !== 'string' || params.address.length === 0)
     throw new ValidationError('address must be a non-empty string', 'address');
   return { address: params.address, feeRate: feeRate(params.feeRate) };
+}
+
+/**
+ * `onchainSendBatch` input, as the bridge's parallel arrays (an empty string
+ * for an absent value). The invoices are checked in the queue
+ * (`checkBatchInvoices`) before any connection.
+ */
+function batchInput(operation: string, params: OnchainSendBatchRequestModel) {
+  // rgb-lib send always syncs (see sendInput).
+  if (params.skipSync === true)
+    throw new WalletBackendError(
+      'UNSUPPORTED_CAPABILITY',
+      `${operation} always syncs on RGB_L1; skipSync: true is not supported`,
+      operation,
+      'RGB_L1'
+    );
+  const recipients: unknown = params.recipients;
+  if (!Array.isArray(recipients) || recipients.length === 0)
+    throw new ValidationError(
+      'recipients must be a non-empty array',
+      'recipients'
+    );
+  const items = recipients.map((entry: unknown, i) => {
+    const field = (name: string) => `recipients[${i}].${name}`;
+    if (typeof entry !== 'object' || entry === null)
+      throw new ValidationError(
+        `recipients[${i}] must be an object`,
+        field('')
+      );
+    const r = entry as OnchainSendBatchRequestModel['recipients'][number];
+    if (typeof r.invoice !== 'string' || r.invoice.length === 0)
+      throw new ValidationError(
+        `${field('invoice')} must be a non-empty string`,
+        field('invoice')
+      );
+    return {
+      invoice: r.invoice,
+      assetId:
+        r.assetId === undefined
+          ? ''
+          : (nullableString(r.assetId, field('assetId')) ?? ''),
+      amount:
+        r.amount === undefined
+          ? ''
+          : rgbAmount(r.amount, field('amount'), true),
+      witnessAmountSat: r.witnessData
+        ? u64(r.witnessData.amountSat, field('witnessData.amountSat'), true)
+        : '',
+      witnessBlinding:
+        r.witnessData?.blinding === undefined
+          ? ''
+          : u64(r.witnessData.blinding, field('witnessData.blinding')),
+    };
+  });
+  const expiry = params.expirationTimestamp;
+  if (
+    expiry !== undefined &&
+    (!Number.isSafeInteger(expiry) || expiry <= Math.floor(Date.now() / 1000))
+  )
+    throw new ValidationError(
+      'expirationTimestamp must be a future Unix time in seconds',
+      'expirationTimestamp'
+    );
+  return {
+    items,
+    donation: flag(params.donation, 'donation'),
+    feeRate: feeRate(params.feeRate),
+    minConfirmations: integer(
+      params.minConfirmations ?? 1,
+      'minConfirmations',
+      1,
+      255
+    ),
+    expirationTimestamp: expiry === undefined ? '' : String(expiry),
+  };
+}
+type BatchInput = ReturnType<typeof batchInput>;
+
+/**
+ * The checks core asks of a batch before any network call: each invoice is
+ * for this wallet's network as rgb-lib reads it, names a transport endpoint,
+ * and has an asset (its own, or the recipient's `assetId`, which must match);
+ * no recipient appears twice. Native decoding is local. Runs inside the
+ * queue, so it calls native directly.
+ */
+async function checkBatchInvoices(
+  native: Spec,
+  handle: string,
+  v: BatchInput,
+  operation: string
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const [i, item] of v.items.entries()) {
+    const field = `recipients[${i}]`;
+    // An invoice rgb-lib cannot read rejects as INVALID_PARAMS (InvalidInvoice).
+    const decoded = await native.decodeInvoice(handle, item.invoice);
+    if (
+      typeof decoded?.recipientId !== 'string' ||
+      !Array.isArray(decoded.transportEndpoints)
+    )
+      throw new WalletBackendError(
+        'INVALID_NATIVE_RESPONSE',
+        'Invalid native invoice',
+        operation,
+        'RGB_L1'
+      );
+    if (seen.has(decoded.recipientId))
+      throw new ValidationError(
+        `${field}: the recipient appears twice in the batch`,
+        `${field}.invoice`
+      );
+    seen.add(decoded.recipientId);
+    const asset = decoded.assetId ?? (item.assetId || null);
+    if (asset === null)
+      throw new ValidationError(
+        `${field}: the invoice names no asset; pass assetId`,
+        `${field}.assetId`
+      );
+    if (item.assetId && decoded.assetId && item.assetId !== decoded.assetId)
+      throw new ValidationError(
+        `${field}.assetId does not match the invoice`,
+        `${field}.assetId`
+      );
+    if (decoded.transportEndpoints.length === 0)
+      throw new WalletBackendError(
+        'UNSUPPORTED_CAPABILITY',
+        `${field}: the invoice has no transport endpoint, so it would be paid out of band; a batch does not pay out of band`,
+        operation,
+        'RGB_L1'
+      );
+  }
+}
+
+/** The arguments of native `sendBatch` / `sendBatchBegin` after the handle. */
+function batchArgs(v: BatchInput, proxyEndpoint: string) {
+  return [
+    v.items.map((r) => r.invoice),
+    v.items.map((r) => r.assetId),
+    v.items.map((r) => r.amount),
+    v.items.map((r) => r.witnessAmountSat),
+    v.items.map((r) => r.witnessBlinding),
+    v.donation,
+    v.feeRate,
+    v.minConfirmations,
+    v.expirationTimestamp,
+    proxyEndpoint,
+  ] as const;
 }
 
 function linkInput(params: RgbLibRnLinkParams) {
@@ -469,7 +619,24 @@ function receiveOptions(params: ReceiveParams, witness: boolean) {
       'address needs a transport endpoint: not with outOfBand',
       'address'
     );
+  const endpoints: unknown = params.transportEndpoints;
+  if (
+    endpoints !== undefined &&
+    (!Array.isArray(endpoints) ||
+      endpoints.length === 0 ||
+      endpoints.some((e) => typeof e !== 'string' || e.length === 0))
+  )
+    throw new ValidationError(
+      'transportEndpoints must be a non-empty array of non-empty strings',
+      'transportEndpoints'
+    );
+  if (outOfBand && endpoints !== undefined)
+    throw new ValidationError(
+      'an out-of-band invoice has no transport endpoint: not with transportEndpoints',
+      'transportEndpoints'
+    );
   return {
+    transportEndpoints: endpoints as string[] | undefined,
     receiveAmountPolicy,
     encryption: oneOf(params.encryption, ENCRYPTIONS, 'encryption'),
     quota,
@@ -1018,7 +1185,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           this.params.network,
           this.params.allowRecklessSchemas ?? false
         ),
-        this.params.allowRecklessSchemas ?? false
+        this.params.allowRecklessSchemas ?? false,
+        this.params.reuseColoredAddresses ?? false
       );
     } finally {
       mnemonic = null;
@@ -1258,14 +1426,24 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
 
   readonly bitcoin: OnchainWalletBackend<RgbLibRnUnlockParams>['bitcoin'] =
     this.guarded({
+      // rgb-lib's address: a new one each call, or always the same with
+      // `reuseAddresses` (rgb-lib's addressReuseVanilla).
       getAddress: () =>
         this.run('getAddress', false, (native, handle) =>
-          native.getAddress(handle, false)
+          native.getAddress(handle)
         ),
-      rotateVanillaAddress: () =>
-        this.run('rotateVanillaAddress', false, (native, handle) =>
-          native.getAddress(handle, true)
-        ),
+      rotateVanillaAddress: () => {
+        if (this.params.reuseAddresses === true)
+          throw new WalletBackendError(
+            'UNSUPPORTED_CAPABILITY',
+            'This wallet reuses its vanilla address (reuseAddresses: true), so rgb-lib gives no new one',
+            'rotateVanillaAddress',
+            'RGB_L1'
+          );
+        return this.run('rotateVanillaAddress', false, (native, handle) =>
+          native.getAddress(handle)
+        );
+      },
       getBtcBalance: (options) =>
         this.withOptions(
           'getBtcBalance',
@@ -1277,8 +1455,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
               skipSyncOf(options?.skipSync)
             );
             return {
-              vanilla: map.balance(value.vanilla),
-              colored: map.balance(value.colored),
+              vanilla: map.satBalance(value.vanilla),
+              colored: map.satBalance(value.colored),
             };
           }
         ),
@@ -1368,12 +1546,25 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
       params,
       {
         prepare: (params) => ({
-          duration: integer(
-            params.durationSeconds ?? 86400,
-            'durationSeconds',
-            1,
-            0xffffffff
-          ),
+          // An absolute expiry wins over durationSeconds, which is then ignored.
+          expiresAt:
+            params.expirationTimestamp === undefined
+              ? null
+              : integer(
+                  params.expirationTimestamp,
+                  'expirationTimestamp',
+                  Math.floor(Date.now() / 1000) + 1,
+                  Number.MAX_SAFE_INTEGER
+                ),
+          duration:
+            params.expirationTimestamp === undefined
+              ? integer(
+                  params.durationSeconds ?? 86400,
+                  'durationSeconds',
+                  1,
+                  0xffffffff
+                )
+              : 0,
           assignmentKind: resolveReceiveAssignment(
             params.assignmentKind,
             params.amount
@@ -1381,7 +1572,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           amount:
             params.amount === undefined
               ? null
-              : u64(params.amount, 'amount', true),
+              : rgbAmount(params.amount, 'amount', true),
           minConfirmations: integer(
             params.minConfirmations ?? 0,
             'minConfirmations',
@@ -1397,12 +1588,14 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           witness,
           params.assetId ?? null,
           v.amount,
-          // The expiry starts when the invoice is made, not when it was asked for.
+          // A duration starts when the invoice is made, not when it was asked for.
           u64(
-            Math.floor(Date.now() / 1000) + v.duration,
+            v.expiresAt ?? Math.floor(Date.now() / 1000) + v.duration,
             'expirationTimestamp'
           ),
-          v.outOfBand ? [] : [this.online!.proxyEndpoint],
+          v.outOfBand
+            ? []
+            : (v.transportEndpoints ?? [this.online!.proxyEndpoint]),
           v.minConfirmations,
           v.assignmentKind,
           v.receiveAmountPolicy,
@@ -1531,8 +1724,21 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           'issueAssetIfa',
           false,
           params,
-          { reckless: true },
-          async (native, handle, params) => {
+          {
+            reckless: true,
+            prepare: (p) => ({
+              linkRight: flag(p.linkRight, 'linkRight'),
+              linkedFromContract: nullableString(
+                p.linkedFromContract,
+                'linkedFromContract'
+              ),
+              skipContractChecks: flag(
+                p.skipContractChecks,
+                'skipContractChecks'
+              ),
+            }),
+          },
+          async (native, handle, params, link) => {
             const { amounts, inflationAmounts } = issuanceAmounts(
               params.amounts,
               params.inflationAmounts
@@ -1545,7 +1751,10 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
                 integer(params.precision, 'precision', 0, 18),
                 amounts,
                 inflationAmounts,
-                params.rejectListUrl
+                params.rejectListUrl,
+                link.linkRight,
+                link.linkedFromContract,
+                link.skipContractChecks
               )
             );
           }
@@ -1611,6 +1820,15 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
               this.online!.proxyEndpoint
             );
           }
+        ),
+      onchainSendBatch: (params) =>
+        this.sendBatch('onchainSendBatch', params, true, async (native, h, v) =>
+          map.operation(
+            await native.sendBatch(
+              h,
+              ...batchArgs(v, this.online!.proxyEndpoint)
+            )
+          )
         ),
       failTransfers: (params) =>
         this.checked(
@@ -1678,15 +1896,21 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
         this.listTransfers('listOnchainTransfers', assetId),
       syncWallet: () =>
         this.run('syncWallet', true, (native, handle) => native.sync(handle)),
-      refresh: (options) =>
-        this.withOptions(
+      refresh: (options) => {
+        let input = REFRESH_ALL;
+        return this.withOptions(
           'refresh',
-          // Always online; the flag is checked here, before any connect.
-          (owned) => (skipSyncOf(owned?.skipSync), true),
+          // Always online; the options are checked here, before any connect.
+          (owned) => {
+            skipSyncOf(owned?.skipSync);
+            input = refreshInput(owned);
+            return true;
+          },
           options,
           (native, handle, owned) =>
-            refreshed(native, handle, skipSyncOf(owned?.skipSync))
-        ),
+            refreshed(native, handle, skipSyncOf(owned?.skipSync), input)
+        );
+      },
       refreshWallet: () =>
         this.run('refreshWallet', true, (native, handle) =>
           refreshed(native, handle, false)
@@ -2356,39 +2580,18 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
 
   readonly maintenance: OnchainWalletBackend<RgbLibRnUnlockParams>['maintenance'] =
     this.guarded({
-      // Core's drainTo: the vanilla balance only. rgb-lib's drainTo spends
-      // the colored UTXOs too (see drainWalletTo), so this is a send of the
-      // exact vanilla amount that leaves no change.
-      drainTo: (params) =>
-        this.checked(
+      // rgb-lib's drainTo: every UTXO, so every asset is destroyed.
+      drainTo: (params) => {
+        drainConsent(params);
+        return this.checked(
           'drainTo',
           true,
           params,
-          {
-            signs: true,
-            prepare: (params) => {
-              if (
-                typeof params.address !== 'string' ||
-                params.address.length === 0
-              )
-                throw new ValidationError(
-                  'address must be a non-empty string',
-                  'address'
-                );
-              return feeRate(params.feeRate);
-            },
-          },
-          async (native, handle, params, rate) => {
-            const amount = await vanillaDrainAmount(
-              native,
-              handle,
-              params.address,
-              rate
-            );
-            // The dry runs synced the vanilla keychain just now.
-            return native.sendBtc(handle, params.address, amount, rate, true);
-          }
-        ),
+          { signs: true, prepare: drainInput },
+          (native, handle, _params, v) =>
+            native.drainTo(handle, v.address, v.feeRate)
+        );
+      },
       deleteTransfers: (params = {}) =>
         this.input('deleteTransfers', false, params, (native, handle, params) =>
           native.deleteTransfers(
@@ -2401,10 +2604,35 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
                   1,
                   0x7fffffff
                 ),
-            params.noAssetOnly ?? false
+            flag(params.noAssetOnly, 'noAssetOnly')
           )
         ),
     });
+
+  /**
+   * A batch send: the input is checked, then the invoices in the queue with
+   * no connection (core: before any network call), then the send itself
+   * connects and runs.
+   */
+  private sendBatch<T>(
+    operation: string,
+    params: OnchainSendBatchRequestModel,
+    signs: boolean,
+    send: (native: Spec, handle: string, v: BatchInput) => Promise<T>
+  ): Promise<T> {
+    return this.checked(
+      operation,
+      false,
+      params,
+      { signs, prepare: (p) => batchInput(operation, p) },
+      async (native, handle, _params, v) => {
+        await checkBatchInvoices(native, handle, v, operation);
+        return v;
+      }
+    ).then((v) =>
+      this.run(operation, true, (native, handle) => send(native, handle, v))
+    );
+  }
 
   private burnInput(operation: string, params: BurnParams): void {
     validateBurnParams(params);
@@ -2524,6 +2752,11 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           );
         }
       ),
+    onchainSendBatchBegin: (params) =>
+      this.sendBatch('onchainSendBatchBegin', params, false, (native, h, v) =>
+        native.sendBatchBegin(h, ...batchArgs(v, this.online!.proxyEndpoint))
+      ),
+    // Ends onchainSendBegin and onchainSendBatchBegin: rgb-lib has one sendEnd.
     onchainSendEnd: (params) =>
       this.checked(
         'onchainSendEnd',
@@ -2582,7 +2815,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             await native.burnBegin(
               handle,
               params.assetId,
-              params.amount,
+              rgbAmount(params.amount, 'amount', true),
               params.burnRecipient ?? null,
               feeRate(params.feeRate),
               params.minConfirmations
@@ -2601,6 +2834,29 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           endOnce(native, handle, v, 'Burn', (signed) =>
             native.burnEnd(handle, signed)
           )
+      ),
+    /**
+     * rgb-lib's drainToBegin: the unsigned PSBT that spends every UTXO; its
+     * inputs stay reserved until drainToEnd or abortPendingVanillaTx.
+     */
+    drainToBegin: (params) => {
+      drainConsent(params);
+      return this.checked(
+        'drainToBegin',
+        true,
+        params,
+        { prepare: drainInput },
+        (native, handle, _params, v) =>
+          native.drainToBegin(handle, v.address, v.feeRate)
+      );
+    },
+    drainToEnd: (params) =>
+      this.checked(
+        'drainToEnd',
+        true,
+        params,
+        { prepare: (params) => endInput('drainToEnd', params) },
+        (native, handle, _params, v) => native.drainToEnd(handle, v.signedPsbt)
       ),
   });
 
@@ -2726,62 +2982,6 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             );
           return { colored: d.colored, vanilla: d.vanilla };
         }),
-      drainWalletTo: (params) =>
-        this.checked(
-          'drainWalletTo',
-          true,
-          params,
-          { signs: true, prepare: drainInput },
-          (native, handle, _params, v) =>
-            native.drainTo(handle, v.address, v.feeRate)
-        ),
-      drainWalletBegin: (params) =>
-        this.checked(
-          'drainWalletBegin',
-          true,
-          params,
-          { prepare: drainInput },
-          async (native, handle, _params, v) => {
-            const psbt = await native.drainToBegin(
-              handle,
-              v.address,
-              v.feeRate
-            );
-            return {
-              psbt,
-              txid: (await native.inspectPsbt(handle, psbt)).txid,
-            };
-          }
-        ),
-      drainWalletEnd: (params) =>
-        this.checked(
-          'drainWalletEnd',
-          true,
-          params,
-          { prepare: (params) => endInput('drainWalletEnd', params) },
-          async (native, handle, _params, v) => ({
-            txid: await native.drainToEnd(handle, v.signedPsbt),
-          })
-        ),
-      deleteFailedTransfers: (params = {}) =>
-        this.input(
-          'deleteFailedTransfers',
-          false,
-          params,
-          (native, handle, params) =>
-            native.deleteTransfers(
-              handle,
-              params.batchTransferIdx === undefined
-                ? null
-                : integer(
-                    params.batchTransferIdx,
-                    'batchTransferIdx',
-                    1,
-                    0x7fffffff
-                  ),
-              flag(params.noAssetOnly, 'noAssetOnly')
-            )
-        ),
       link: (params) =>
         this.checked(
           'link',
@@ -2866,7 +3066,7 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             return native.burn(
               handle,
               params.assetId,
-              params.amount,
+              rgbAmount(params.amount, 'amount', true),
               params.burnRecipient ?? null,
               feeRate(params.feeRate),
               params.minConfirmations

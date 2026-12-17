@@ -28,7 +28,23 @@ export interface RgbLibRnOptions {
   storageDirPath: string;
   witnessVersion?: 'taproot' | 'segwit-v0';
   maxAllocationsPerUtxo?: number;
+  /**
+   * rgb-lib's `addressReuseVanilla`, default `false`. With `false`,
+   * `getAddress()` gives a new vanilla address each call; with `true`,
+   * always the same one, and `rotateVanillaAddress()` rejects with
+   * `UNSUPPORTED_CAPABILITY`. rgb-lib records it when it creates the wallet:
+   * a wallet opened later with another value fails with its
+   * `WalletSettingMismatch` (`NATIVE_ERROR`). Wallets created by SDK
+   * 1.0.0-beta.45 and earlier have `false`.
+   */
   reuseAddresses?: boolean;
+  /**
+   * rgb-lib's `addressReuseColoredAuto`, default `false`: whether rgb-lib
+   * reuses colored addresses for witness receives by itself. Recorded at
+   * wallet creation, as `reuseAddresses`; wallets created by SDK
+   * 1.0.0-beta.45 and earlier have `false`.
+   */
+  reuseColoredAddresses?: boolean;
   /**
    * rgb-lib's `allowRecklessSchemas`, default `false`. rgb-lib refuses to
    * open a mainnet wallet that supports IFA or BFA unless it is `true`. With
@@ -219,12 +235,9 @@ export function validateWalletParams(params: RgbLibRnParams) {
     1,
     0xffffffff
   );
-  if (
-    params.reuseAddresses !== undefined &&
-    typeof params.reuseAddresses !== 'boolean'
-  ) {
-    invalidConfig('reuseAddresses must be a boolean');
-  }
+  for (const field of ['reuseAddresses', 'reuseColoredAddresses'] as const)
+    if (params[field] !== undefined && typeof params[field] !== 'boolean')
+      invalidConfig(`${field} must be a boolean`);
   if (
     params.allowRecklessSchemas !== undefined &&
     typeof params.allowRecklessSchemas !== 'boolean'

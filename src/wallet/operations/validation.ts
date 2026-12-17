@@ -1,4 +1,5 @@
 import { ValidationError } from '@utexo/rgb-sdk-core';
+import type { AmountInput } from '@utexo/rgb-sdk-core';
 import type { AssetSchemaName, ReceiveAssignmentKind } from '../types';
 
 /**
@@ -40,7 +41,7 @@ const RECEIVE_KINDS: Record<ReceiveAssignmentKind, 'amount' | 'none'> = {
  */
 export function resolveReceiveAssignment(
   kind: ReceiveAssignmentKind | undefined,
-  amount: number | undefined
+  amount: AmountInput | undefined
 ): ReceiveAssignmentKind {
   const resolved = kind ?? (amount === undefined ? 'Any' : 'Fungible');
   // Own keys only: `toString` or `__proto__` must not pass as a kind.

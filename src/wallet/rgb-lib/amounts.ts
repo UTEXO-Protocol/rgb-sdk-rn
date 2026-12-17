@@ -1,6 +1,16 @@
+import {
+  InvalidAmountError,
+  normalizeAmount,
+  normalizeIssuanceAmounts,
+  U64_MAX,
+} from '@utexo/rgb-sdk-core';
+import type { AmountInput } from '@utexo/rgb-sdk-core';
 import { WalletBackendError } from '../wallet-errors';
 
-const U64_MAX = 0xffffffffffffffffn;
+/**
+ * An unsigned integer the bridge takes as a decimal string: sats, a chain
+ * ID, a blinding, a timestamp. RGB amounts use {@link rgbAmount}.
+ */
 export function u64(
   value: number | bigint | string,
   field: string,
@@ -34,34 +44,82 @@ export function u64(
 }
 
 /**
- * Converts issuance allocations and checks, before any native call, that the
- * resulting supply (and max supply including inflation) fits the numeric
- * public asset model. Balances never exceed the max supply, so this also
- * bounds every balance field the issued asset can later report.
+ * An RGB amount (core `AmountInput`: a safe-integer number, a bigint or a
+ * decimal string) as the decimal string the bridge takes. Out of 0..u64::MAX,
+ * or 0 when `positive`, it throws core's `InvalidAmountError`
+ * (`INVALID_AMOUNT`).
+ */
+export function rgbAmount(
+  value: AmountInput,
+  field: string,
+  positive = false
+): string {
+  const n = normalizeAmount(value, field);
+  if (positive && n === 0n)
+    throw new InvalidAmountError(`${field} must be at least 1`, field);
+  return n.toString();
+}
+
+/**
+ * Issuance allocations (and inflation rights) as decimal strings. Each is at
+ * least 1, and their total, the asset's maximum supply, is at most
+ * u64::MAX: rgb-lib's own limit, checked before any native call.
  */
 export function issuanceAmounts(
-  amounts: readonly (number | bigint | string)[],
-  inflationAmounts: readonly (number | bigint | string)[] = []
+  amounts: readonly AmountInput[],
+  inflationAmounts: readonly AmountInput[] = []
 ): { amounts: string[]; inflationAmounts: string[] } {
-  const native = amounts.map((n) => u64(n, 'amount', true));
-  const inflation = inflationAmounts.map((n) =>
-    u64(n, 'inflationAmount', true)
+  const positive = (values: bigint[], field: string) => {
+    const zero = values.indexOf(0n);
+    if (zero >= 0)
+      throw new InvalidAmountError(
+        `${field}[${zero}] must be at least 1`,
+        `${field}[${zero}]`
+      );
+    return values;
+  };
+  const native = positive(normalizeIssuanceAmounts(amounts), 'amounts');
+  const inflation = positive(
+    normalizeIssuanceAmounts(inflationAmounts, 'inflationAmounts'),
+    'inflationAmounts'
   );
-  const total = [...native, ...inflation].reduce(
-    (sum, n) => sum + BigInt(n),
-    0n
-  );
-  if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
+  const total = [...native, ...inflation].reduce((sum, n) => sum + n, 0n);
+  if (total > U64_MAX)
+    throw new InvalidAmountError(
+      'The total of amounts and inflationAmounts must be at most u64::MAX',
+      'inflationAmounts'
+    );
+  return {
+    amounts: native.map(String),
+    inflationAmounts: inflation.map(String),
+  };
+}
+
+/** A u64 from the bridge (a decimal string) as an exact `bigint`. */
+export function nativeU64(value: unknown, field: string): bigint {
+  if (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(value)) {
     throw new WalletBackendError(
-      'AMOUNT_OVERFLOW',
-      'Total issued and inflatable supply cannot be represented by the numeric SDK fields',
+      'INVALID_NATIVE_RESPONSE',
+      `Invalid native ${field}`,
       undefined,
       'RGB_L1'
     );
   }
-  return { amounts: native, inflationAmounts: inflation };
+  const n = BigInt(value);
+  if (n > U64_MAX)
+    throw new WalletBackendError(
+      'INVALID_NATIVE_RESPONSE',
+      `Invalid native ${field}`,
+      undefined,
+      'RGB_L1'
+    );
+  return n;
 }
 
+/**
+ * A bridge integer that the public model keeps a `number`: sats (at most
+ * 21 × 10^14), timestamps, sizes. `AMOUNT_OVERFLOW` past 2^53 - 1.
+ */
 export function safeNumber(value: string, field: string): number {
   if (typeof value !== 'string' || !/^-?(0|[1-9]\d*)$/.test(value)) {
     throw new WalletBackendError(
@@ -83,6 +141,7 @@ export function safeNumber(value: string, field: string): number {
   return number;
 }
 
+/** An unsigned {@link safeNumber}: sats and timestamps. */
 export function safeAmount(value: string, field: string): number {
   u64(value, field);
   return safeNumber(value, field);

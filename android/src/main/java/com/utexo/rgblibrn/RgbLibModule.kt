@@ -42,7 +42,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
   }
   override fun getRuntimeInfo(promise: Promise) = invoke("getRuntimeInfo", mapOf(), promise)
 
-  override fun openWallet(dataDir: String, network: String, mnemonic: String?, accountXpubVanilla: String?, accountXpubColored: String?, masterFingerprint: String?, witnessVersion: String, maxAllocationsPerUtxo: Double, reuseAddresses: Boolean, supportedSchemas: ReadableArray, allowRecklessSchemas: Boolean, promise: Promise) = invoke("openWallet", mapOf("dataDir" to dataDir, "network" to network, "mnemonic" to mnemonic, "accountXpubVanilla" to accountXpubVanilla, "accountXpubColored" to accountXpubColored, "masterFingerprint" to masterFingerprint, "witnessVersion" to witnessVersion, "maxAllocationsPerUtxo" to maxAllocationsPerUtxo, "reuseAddresses" to reuseAddresses, "supportedSchemas" to supportedSchemas.toArrayList(), "allowRecklessSchemas" to allowRecklessSchemas), promise)
+  override fun openWallet(dataDir: String, network: String, mnemonic: String?, accountXpubVanilla: String?, accountXpubColored: String?, masterFingerprint: String?, witnessVersion: String, maxAllocationsPerUtxo: Double, reuseAddresses: Boolean, supportedSchemas: ReadableArray, allowRecklessSchemas: Boolean, reuseColoredAddresses: Boolean, promise: Promise) = invoke("openWallet", mapOf("dataDir" to dataDir, "network" to network, "mnemonic" to mnemonic, "accountXpubVanilla" to accountXpubVanilla, "accountXpubColored" to accountXpubColored, "masterFingerprint" to masterFingerprint, "witnessVersion" to witnessVersion, "maxAllocationsPerUtxo" to maxAllocationsPerUtxo, "reuseAddresses" to reuseAddresses, "supportedSchemas" to supportedSchemas.toArrayList(), "allowRecklessSchemas" to allowRecklessSchemas, "reuseColoredAddresses" to reuseColoredAddresses), promise)
 
   override fun closeWallet(handle: String, promise: Promise) = invoke("closeWallet", mapOf("handle" to handle), promise)
 
@@ -50,7 +50,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun goOnline(handle: String, indexerKind: String, indexerUrl: String, username: String?, password: String?, cookieFile: String?, evmChainIds: ReadableArray, evmRpcUrls: ReadableArray, evmMinMintLockBlocks: ReadableArray, evmMaxMintLockBlocks: ReadableArray, proxyEndpoints: ReadableArray, proxyAuthKeys: ReadableArray, promise: Promise) = invoke("goOnline", mapOf("handle" to handle, "indexerKind" to indexerKind, "indexerUrl" to indexerUrl, "username" to username, "password" to password, "cookieFile" to cookieFile, "evmChainIds" to evmChainIds.toArrayList(), "evmRpcUrls" to evmRpcUrls.toArrayList(), "evmMinMintLockBlocks" to evmMinMintLockBlocks.toArrayList(), "evmMaxMintLockBlocks" to evmMaxMintLockBlocks.toArrayList(), "proxyEndpoints" to proxyEndpoints.toArrayList(), "proxyAuthKeys" to proxyAuthKeys.toArrayList()), promise)
 
-  override fun getAddress(handle: String, rotate: Boolean, promise: Promise) = invoke("getAddress", mapOf("handle" to handle, "rotate" to rotate), promise)
+  override fun getAddress(handle: String, promise: Promise) = invoke("getAddress", mapOf("handle" to handle), promise)
 
   override fun getBtcBalance(handle: String, skipSync: Boolean, promise: Promise) = invoke("getBtcBalance", mapOf("handle" to handle, "skipSync" to skipSync), promise)
 
@@ -84,7 +84,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun issueAssetUda(handle: String, ticker: String, name: String, details: String?, precision: Double, mediaFilePath: String?, attachmentsFilePaths: ReadableArray, promise: Promise) = invoke("issueAssetUda", mapOf("handle" to handle, "ticker" to ticker, "name" to name, "details" to details, "precision" to precision, "mediaFilePath" to mediaFilePath, "attachmentsFilePaths" to attachmentsFilePaths.toArrayList()), promise)
 
-  override fun issueAssetIfa(handle: String, ticker: String, name: String, precision: Double, amounts: ReadableArray, inflationAmounts: ReadableArray, rejectListUrl: String?, promise: Promise) = invoke("issueAssetIfa", mapOf("handle" to handle, "ticker" to ticker, "name" to name, "precision" to precision, "amounts" to amounts.toArrayList(), "inflationAmounts" to inflationAmounts.toArrayList(), "rejectListUrl" to rejectListUrl), promise)
+  override fun issueAssetIfa(handle: String, ticker: String, name: String, precision: Double, amounts: ReadableArray, inflationAmounts: ReadableArray, rejectListUrl: String?, linkRight: Boolean, linkedFromContract: String?, skipContractChecks: Boolean, promise: Promise) = invoke("issueAssetIfa", mapOf("handle" to handle, "ticker" to ticker, "name" to name, "precision" to precision, "amounts" to amounts.toArrayList(), "inflationAmounts" to inflationAmounts.toArrayList(), "rejectListUrl" to rejectListUrl, "linkRight" to linkRight, "linkedFromContract" to linkedFromContract, "skipContractChecks" to skipContractChecks), promise)
 
   override fun inflate(handle: String, assetId: String, amounts: ReadableArray, feeRate: String, minConfirmations: Double, promise: Promise) = invoke("inflate", mapOf("handle" to handle, "assetId" to assetId, "amounts" to amounts.toArrayList(), "feeRate" to feeRate, "minConfirmations" to minConfirmations), promise)
 
@@ -122,7 +122,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun failTransfers(handle: String, batchTransferIdx: Double?, noAssetOnly: Boolean, skipSync: Boolean, promise: Promise) = invoke("failTransfers", mapOf("handle" to handle, "batchTransferIdx" to batchTransferIdx, "noAssetOnly" to noAssetOnly, "skipSync" to skipSync), promise)
 
-  override fun refresh(handle: String, skipSync: Boolean, promise: Promise) = invoke("refresh", mapOf("handle" to handle, "skipSync" to skipSync), promise)
+  override fun refresh(handle: String, skipSync: Boolean, assetId: String?, incomingStatuses: ReadableArray, outgoingStatuses: ReadableArray, promise: Promise) = invoke("refresh", mapOf("handle" to handle, "skipSync" to skipSync, "assetId" to assetId, "incomingStatuses" to incomingStatuses.toArrayList(), "outgoingStatuses" to outgoingStatuses.toArrayList()), promise)
 
   override fun deleteTransfers(handle: String, batchTransferIdx: Double?, noAssetOnly: Boolean, promise: Promise) = invoke("deleteTransfers", mapOf("handle" to handle, "batchTransferIdx" to batchTransferIdx, "noAssetOnly" to noAssetOnly), promise)
 
@@ -178,6 +178,8 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   override fun linkEnd(handle: String, signedPsbt: String, promise: Promise) = invoke("linkEnd", mapOf("handle" to handle, "signedPsbt" to signedPsbt), promise)
 
-  override fun sendBtcDryRun(handle: String, address: String, amount: String, feeRate: String, promise: Promise) = invoke("sendBtcDryRun", mapOf("handle" to handle, "address" to address, "amount" to amount, "feeRate" to feeRate), promise)
+  override fun sendBatch(handle: String, invoices: ReadableArray, assetIds: ReadableArray, amounts: ReadableArray, witnessAmountsSat: ReadableArray, witnessBlindings: ReadableArray, donation: Boolean, feeRate: String, minConfirmations: Double, expirationTimestamp: String, senderTransportEndpoint: String, promise: Promise) = invoke("sendBatch", mapOf("handle" to handle, "invoices" to invoices.toArrayList(), "assetIds" to assetIds.toArrayList(), "amounts" to amounts.toArrayList(), "witnessAmountsSat" to witnessAmountsSat.toArrayList(), "witnessBlindings" to witnessBlindings.toArrayList(), "donation" to donation, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "expirationTimestamp" to expirationTimestamp, "senderTransportEndpoint" to senderTransportEndpoint), promise)
+
+  override fun sendBatchBegin(handle: String, invoices: ReadableArray, assetIds: ReadableArray, amounts: ReadableArray, witnessAmountsSat: ReadableArray, witnessBlindings: ReadableArray, donation: Boolean, feeRate: String, minConfirmations: Double, expirationTimestamp: String, senderTransportEndpoint: String, promise: Promise) = invoke("sendBatchBegin", mapOf("handle" to handle, "invoices" to invoices.toArrayList(), "assetIds" to assetIds.toArrayList(), "amounts" to amounts.toArrayList(), "witnessAmountsSat" to witnessAmountsSat.toArrayList(), "witnessBlindings" to witnessBlindings.toArrayList(), "donation" to donation, "feeRate" to feeRate, "minConfirmations" to minConfirmations, "expirationTimestamp" to expirationTimestamp, "senderTransportEndpoint" to senderTransportEndpoint), promise)
   companion object { const val NAME = "RgbLib" }
 }

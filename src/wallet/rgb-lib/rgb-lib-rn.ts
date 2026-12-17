@@ -84,7 +84,7 @@ export class RgbLibRn
    * The engine contract this class implements. Embedded here, never read
    * from core: a newer core copy must not make this engine claim more.
    */
-  readonly contractVersion = '1' as const;
+  readonly contractVersion = '2' as const;
 
   /**
    * What a consignment holds: the asset, its genesis, and the transitions of
@@ -230,11 +230,17 @@ export class RgbLibRn
   checkIndexerUrl(...args: Parameters<WalletBitcoin['checkIndexerUrl']>) {
     return this.ports.bitcoin.checkIndexerUrl(...args);
   }
-  /** RGB_L1 only. */
+  /**
+   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
+   * `address`. **It destroys every RGB asset of the wallet**, so
+   * `destroyAssets: true` is required (else `INVALID_PARAMS` before anything
+   * else). Resolves with the txid. Two steps: `beginEnd.drainToBegin` and
+   * `beginEnd.drainToEnd`.
+   */
   drainTo(...args: Parameters<WalletMaintenance['drainTo']>) {
     return this.ports.maintenance.drainTo(...args);
   }
-  /** RGB_L1 only. */
+  /** rgb-lib's `deleteTransfers`: deletes failed transfers, one batch or all. */
   deleteTransfers(...args: Parameters<WalletMaintenance['deleteTransfers']>) {
     return this.ports.maintenance.deleteTransfers(...args);
   }
@@ -290,6 +296,14 @@ export class RgbLibRn
   onchainSend(...args: Parameters<WalletRgb['onchainSend']>) {
     return this.ports.rgb.onchainSend(...args);
   }
+  /**
+   * Pays several invoices in one transaction. Every invoice needs a
+   * transport endpoint. Two steps: `beginEnd.onchainSendBatchBegin`, then
+   * `beginEnd.onchainSendEnd`.
+   */
+  onchainSendBatch(...args: Parameters<WalletRgb['onchainSendBatch']>) {
+    return this.ports.rgb.onchainSendBatch(...args);
+  }
   decodeRGBInvoice(...args: Parameters<WalletRgb['decodeRGBInvoice']>) {
     return this.ports.rgb.decodeRGBInvoice(...args);
   }
@@ -318,7 +332,10 @@ export class RgbLibRn
   ) {
     return this.ports.history.listOnchainTransfers(...args);
   }
-  /** Refreshes pending transfers; `skipSync: true` skips the sync first. */
+  /**
+   * Refreshes pending transfers, or those of `assetId` and of the statuses
+   * and directions in `filter`; `skipSync: true` skips the sync first.
+   */
   refresh(...args: Parameters<WalletHistory['refresh']>) {
     return this.ports.history.refresh(...args);
   }
@@ -423,35 +440,6 @@ export class RgbLibRn
    */
   getDescriptors() {
     return this.ports.rgbLib.getDescriptors();
-  }
-  /**
-   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
-   * `address`. **It destroys the wallet's RGB assets**, so
-   * `destroyAssets: true` is required. Resolves with the txid.
-   */
-  drainWalletTo(...args: Parameters<WalletRgbLibOnly['drainWalletTo']>) {
-    return this.ports.rgbLib.drainWalletTo(...args);
-  }
-  /**
-   * {@link drainWalletTo} in two steps: the unsigned PSBT to sign elsewhere,
-   * with its inputs reserved until {@link drainWalletEnd} or
-   * `abortPendingVanillaTx`.
-   */
-  drainWalletBegin(...args: Parameters<WalletRgbLibOnly['drainWalletBegin']>) {
-    return this.ports.rgbLib.drainWalletBegin(...args);
-  }
-  /** Broadcasts a signed {@link drainWalletBegin} PSBT. */
-  drainWalletEnd(...args: Parameters<WalletRgbLibOnly['drainWalletEnd']>) {
-    return this.ports.rgbLib.drainWalletEnd(...args);
-  }
-  /**
-   * rgb-lib's `deleteTransfers`: deletes failed transfers, one batch or all.
-   * Resolves `true` when any was deleted.
-   */
-  deleteFailedTransfers(
-    ...args: Parameters<WalletRgbLibOnly['deleteFailedTransfers']>
-  ) {
-    return this.ports.rgbLib.deleteFailedTransfers(...args);
   }
   /**
    * Links an IFA or BFA asset that has the link right to another contract.

@@ -40,7 +40,7 @@ export async function engineContract(
     ConsignmentFileApi,
   ] = [wallet, wallet, wallet, wallet, wallet, wallet];
   const onchain: OnchainWalletApi<RgbLibRnUnlockParams> = wallet;
-  const version: '1' = wallet.contractVersion;
+  const version: '2' = wallet.contractVersion;
   const protocol: 'RGB_L1' = wallet.protocol;
   const publicProtocol: WalletProtocol = protocol;
   const canSign: boolean = wallet.capabilities.canSignTransactions;
@@ -74,6 +74,63 @@ export async function engineContract(
     transfers,
     legacy,
   ];
+}
+
+// Core contract v2: exact amounts, drain consent, batch send, refresh filters.
+export async function contractV2(wallet: RgbLibRn, address: string) {
+  const balance: bigint = (await wallet.getAssetBalance('rgb:asset')).settled!;
+  const sats: number = (await wallet.getBtcBalance()).vanilla.spendable;
+  const supply: bigint = (await wallet.listAssets()).nia[0]!.issuedSupply;
+  const moved: bigint | undefined = (await wallet.listTransfers())[0]!.amount;
+  await wallet.issueAssetNia({
+    ticker: 'T',
+    name: 'Token',
+    precision: 0,
+    amounts: [1, 2n, '18446744073709551615'],
+  });
+  await wallet.drainTo({ address, destroyAssets: true });
+  // @ts-expect-error A drain destroys the assets: the consent is required.
+  await wallet.drainTo({ address });
+  // @ts-expect-error The consent is the literal true.
+  await wallet.drainTo({ address, destroyAssets: false });
+  const psbt: string = await wallet.beginEnd.drainToBegin({
+    address,
+    destroyAssets: true,
+  });
+  const txid: string = await wallet.beginEnd.drainToEnd({ signedPsbt: psbt });
+  await wallet.onchainSendBatch({
+    recipients: [{ invoice: 'rgb:a' }, { invoice: 'rgb:b', amount: 5n }],
+    expirationTimestamp: 2_000_000_000,
+  });
+  await wallet.beginEnd.onchainSendBatchBegin({
+    recipients: [{ invoice: 'rgb:a', assetId: 'rgb:asset', amount: '7' }],
+  });
+  await wallet.refresh({
+    assetId: 'rgb:asset',
+    filter: [{ status: 'WaitingCounterparty', incoming: true }],
+  });
+  // @ts-expect-error rgb-lib refreshes by these two statuses only.
+  await wallet.refresh({ filter: [{ status: 'Settled', incoming: true }] });
+  await wallet.blindReceive({
+    expirationTimestamp: 2_000_000_000,
+    transportEndpoints: ['rpcs://proxy.example.com/json-rpc'],
+  });
+  await wallet.issueAssetIfa({
+    ticker: 'I',
+    name: 'Ifa',
+    precision: 0,
+    amounts: [1],
+    inflationAmounts: [],
+    rejectListUrl: null,
+    linkRight: true,
+    linkedFromContract: null,
+    skipContractChecks: false,
+  });
+  // @ts-expect-error drainWalletTo became drainTo.
+  void wallet.drainWalletTo;
+  // @ts-expect-error deleteFailedTransfers was a duplicate of deleteTransfers.
+  void wallet.deleteFailedTransfers;
+  return [balance, sats, supply, moved, txid];
 }
 
 // The pre-beta.10 restore shape is the public one again.

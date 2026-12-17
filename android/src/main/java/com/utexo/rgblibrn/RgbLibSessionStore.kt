@@ -53,7 +53,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
   }
   private data class Session(
     val wallet: Wallet, val lease: Lease, val profile: JSONObject,
-    val reuse: Boolean, var online: Online? = null, var closed: Boolean = false
+    var online: Online? = null, var closed: Boolean = false
   )
   private val sessions = mutableMapOf<String, Session>()
   private val registry = Any()
@@ -167,8 +167,9 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       }
       wallet = try {
         Wallet(
-          // No rgb-lib address reuse (recorded at creation): `reuseAddresses` is the SDK's cached address.
-          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas"), false, false),
+          // rgb-lib records both address-reuse flags when it creates the wallet and
+          // refuses another value later (WalletSettingMismatch).
+          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas"), p.getBoolean("reuseAddresses"), p.getBoolean("reuseColoredAddresses")),
           SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness)
         )
       } catch (error: Exception) {
@@ -185,7 +186,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         if (File(previous, KEEP).exists()) try { keepReplaced(lease) } catch (_: Exception) {}
         else discard(lease, previous)
       }
-      val session = Session(wallet, lease, profile, p.getBoolean("reuseAddresses"))
+      val session = Session(wallet, lease, profile)
       save(session)
       val handle = UUID.randomUUID().toString()
       synchronized(registry) { sessions[handle] = session }
@@ -331,10 +332,10 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         val walletDir = File(lease.root, name)
         val previous = File(lease.root, PREVIOUS)
         // The profile keeps the fields the app's parameters are checked
-        // against; the cached address is the restored wallet's.
+        // against. "cachedAddress" is the address cache of SDK 1.0.0-beta.45
+        // and earlier, no longer read.
         val merged = JSONObject(current.toString())
-        if (profile.isNull("cachedAddress")) merged.remove("cachedAddress")
-        else merged.put("cachedAddress", profile.get("cachedAddress"))
+        merged.remove("cachedAddress")
         if (!previous.mkdir()) throw java.io.IOException("Cannot set the current wallet aside")
         try {
           write(File(previous, PROFILE), current)
@@ -484,32 +485,78 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     if (!carriesMint) throw RgbLibBridgeError("CONSIGNMENT_NOT_FOUND","No consignment carries this received mint")
     return inspection.assetId
   }
-  /** The checks of a send and what rgb-lib needs for it; shared by `send` and `sendBegin`. */
-  private fun sendRequest(s: Session,p: JSONObject): Pair<Map<String,List<Recipient>>,ULong> {
-    val invoice = Invoice(p.getString("invoice")).use { it.invoiceData() }
-    if (invoice.network != network(s.profile.getString("network"))) fail("Invoice network does not match wallet")
-    val supplied = optional(p,"assetId")
-    if (supplied != null && invoice.assetId != null && supplied != invoice.assetId) fail("Asset override does not match invoice")
-    val asset = invoice.assetId ?: supplied ?: fail("Asset ID is required")
-    val n = if (p.isNull("amount")) null else amount(p,"amount")
-    val assignment = when(val a=invoice.assignment) {
-      Assignment.Any -> if (n != null && n > 0UL) Assignment.Fungible(n) else fail("Amount is required")
-      is Assignment.Fungible -> { if (n != null && n != a.amount) fail("Amount override does not match invoice"); a }
-      else -> { if (n != null) fail("Amount override is incompatible with invoice"); a }
+  /** One recipient of a send, as the bridge passes it; null for an absent value. */
+  private class SendItem(val invoice: String, val assetId: String?, val amount: ULong?, val witnessAmountSat: ULong?, val witnessBlinding: ULong?)
+  private fun sendItem(p: JSONObject) = SendItem(p.getString("invoice"),optional(p,"assetId"),if (p.isNull("amount")) null else amount(p,"amount"),
+    if (p.isNull("witnessAmountSat")) null else amount(p,"witnessAmountSat"),if (p.isNull("witnessBlinding")) null else amount(p,"witnessBlinding"))
+  /** The recipients of a batch: parallel arrays, an empty string for an absent value. */
+  private fun batchItems(p: JSONObject): List<SendItem> {
+    val invoices = strings(p,"invoices"); val assets = strings(p,"assetIds"); val amounts = strings(p,"amounts")
+    val witnessAmounts = strings(p,"witnessAmountsSat"); val blindings = strings(p,"witnessBlindings")
+    if (invoices.isEmpty()) fail("A batch needs at least one recipient")
+    if (listOf(assets,amounts,witnessAmounts,blindings).any { it.size != invoices.size }) fail("Recipient arrays do not match")
+    fun u64(value: String, what: String): ULong? = if (value.isEmpty()) null else value.toULongOrNull() ?: fail("Invalid decimal $what")
+    return invoices.indices.map { i ->
+      SendItem(invoices[i],assets[i].ifEmpty { null },u64(amounts[i],"amount"),u64(witnessAmounts[i],"witnessAmountSat"),u64(blindings[i],"witnessBlinding"))
     }
+  }
+  /**
+   * The checks of a send and what rgb-lib needs for it: the recipient map (the
+   * recipients of one asset in one entry) and the transfer's expiry. Shared by
+   * the single and the batch send. [expiry] is the batch's own; without it the
+   * transfer expires 10 minutes before the first invoice does, or in an hour.
+   */
+  private fun sendRequest(s: Session,items: List<SendItem>,expiry: ULong?): Pair<Map<String,List<Recipient>>,ULong> {
     val now = (System.currentTimeMillis()/1000).toULong()
-    val expiry = invoice.expirationTimestamp?.let { if (it <= now + 600UL) fail("Invoice expires too soon"); it - 600UL } ?: (now+3600UL)
-    val witness = if (p.isNull("witnessAmountSat")) null else WitnessData(amount(p,"witnessAmountSat"),if(p.isNull("witnessBlinding")) null else amount(p,"witnessBlinding"))
-    val recipient = Recipient(invoice.recipientId,witness,assignment,invoice.transportEndpoints,invoice.publicKey,invoice.encryption,invoice.expirationTimestamp)
-    return mapOf(asset to listOf(recipient)) to expiry
+    val recipients = linkedMapOf<String,MutableList<Recipient>>()
+    var earliest: ULong? = null
+    val seen = mutableSetOf<String>()
+    for (item in items) {
+      val invoice = Invoice(item.invoice).use { it.invoiceData() }
+      if (invoice.network != network(s.profile.getString("network"))) fail("Invoice network does not match wallet")
+      if (!seen.add(invoice.recipientId)) fail("Duplicate recipient")
+      if (item.assetId != null && invoice.assetId != null && item.assetId != invoice.assetId) fail("Asset override does not match invoice")
+      val asset = invoice.assetId ?: item.assetId ?: fail("Asset ID is required")
+      val n = item.amount
+      val assignment = when(val a=invoice.assignment) {
+        // rgb-lib makes a blank invoice `Any`; a UDA moves its one token (as rgb-sdk-web).
+        Assignment.Any -> if (schemaOf(s.wallet,invoice,asset) == AssetSchema.UDA) {
+            if (n != null && n != 1UL) fail("A UDA is sent whole: amount must be 1 or absent")
+            Assignment.NonFungible
+          } else if (n != null && n > 0UL) Assignment.Fungible(n) else fail("Amount is required")
+        is Assignment.Fungible -> { if (n != null && n != a.amount) fail("Amount override does not match invoice"); a }
+        else -> { if (n != null) fail("Amount override is incompatible with invoice"); a }
+      }
+      invoice.expirationTimestamp?.let {
+        if (it <= now + 600UL) fail("Invoice expires too soon")
+        if (earliest == null || it - 600UL < earliest!!) earliest = it - 600UL
+      }
+      val witness = item.witnessAmountSat?.let { WitnessData(it,item.witnessBlinding) }
+      recipients.getOrPut(asset) { mutableListOf() }.add(Recipient(invoice.recipientId,witness,assignment,invoice.transportEndpoints,invoice.publicKey,invoice.encryption,invoice.expirationTimestamp))
+    }
+    if (expiry != null && expiry <= now) fail("expirationTimestamp is in the past")
+    return recipients to (expiry ?: earliest ?: (now+3600UL))
   }
-  private fun send(s: Session,p: JSONObject): Any {
-    val (recipients,expiry) = sendRequest(s,p)
-    return rgbDto(s.wallet.send(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),expiry,p.getString("senderTransportEndpoint")))
+  /** The invoice's schema, else the wallet's asset's; null when neither knows it. */
+  private fun schemaOf(w: Wallet,invoice: InvoiceData,asset: String): AssetSchema? =
+    invoice.assetSchema ?: try { w.getAssetMetadata(asset).assetSchema } catch (_: RgbLibException.AssetNotFound) { null }
+  private fun batchExpiry(p: JSONObject): ULong? = p.getString("expirationTimestamp").let { if (it.isEmpty()) null else it.toULongOrNull() ?: fail("Invalid decimal expirationTimestamp") }
+  private fun send(s: Session,p: JSONObject,items: List<SendItem>,expiry: ULong?): Any {
+    val (recipients,until) = sendRequest(s,items,expiry)
+    return rgbDto(s.wallet.send(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),until,p.getString("senderTransportEndpoint")))
   }
-  private fun sendBegin(s: Session,p: JSONObject): String {
-    val (recipients,expiry) = sendRequest(s,p)
-    return s.wallet.sendBegin(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),expiry,p.getString("senderTransportEndpoint"),false).psbt
+  private fun sendBegin(s: Session,p: JSONObject,items: List<SendItem>,expiry: ULong?): String {
+    val (recipients,until) = sendRequest(s,items,expiry)
+    return s.wallet.sendBegin(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),until,p.getString("senderTransportEndpoint"),false).psbt
+  }
+  /** The statuses of one direction of a refresh filter. */
+  private fun refreshFilter(p: JSONObject): List<RefreshFilter> {
+    fun status(name: String) = when (name) {
+      "WaitingCounterparty" -> RefreshTransferStatus.WAITING_COUNTERPARTY
+      "WaitingConfirmations" -> RefreshTransferStatus.WAITING_CONFIRMATIONS
+      else -> fail("Unknown refresh status")
+    }
+    return strings(p,"incomingStatuses").map { RefreshFilter(status(it),true) } + strings(p,"outgoingStatuses").map { RefreshFilter(status(it),false) }
   }
   fun execute(operation: String, params: Map<String, Any?>): Any? {
     val p = JSONObject(params)
@@ -557,18 +604,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         s.online=w.goOnline(OnlineOptions(config,false,20U,86400U,endpoints.zip(keys).toMap(),evm))
         null
       }
-      "getAddress" -> {
-        if (p.getBoolean("rotate") || !s.reuse || s.profile.isNull("cachedAddress")) {
-          val address=w.getAddress(); val previous=s.profile.opt("cachedAddress")
-          s.profile.put("cachedAddress",address)
-          // Never keep an in-memory address that was not persisted.
-          try { save(s) } catch (e: Throwable) {
-            if (previous == null) s.profile.remove("cachedAddress") else s.profile.put("cachedAddress",previous)
-            throw e
-          }
-        }
-        s.profile.getString("cachedAddress")
-      }
+      "getAddress" -> w.getAddress()
       "getBtcBalance" -> rgbDto(w.getBtcBalance(s.online,p.getBoolean("skipSync")))
       "getAssetBalance" -> rgbDto(w.getAssetBalance(p.getString("assetId")))
       "listAssets" -> rgbDto(w.listAssets(strings(p,"filterAssetSchemas").map { schema(it) }))
@@ -606,11 +642,11 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
           })
       }
       "decodeInvoice" -> Invoice(p.getString("invoice")).use { rgbDto(it.invoiceData()) }
-      "send" -> send(s,p)
+      "send" -> send(s,p,listOf(sendItem(p)),null)
       "issueAssetNia" -> rgbDto(w.issueAssetNia(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() }))
       "issueAssetCfa" -> rgbDto(w.issueAssetCfa(p.getString("name"),optional(p,"details"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },optional(p,"filePath")))
       "issueAssetUda" -> rgbDto(w.issueAssetUda(p.getString("ticker"),p.getString("name"),optional(p,"details"),number(p,"precision",18).toUByte(),optional(p,"mediaFilePath"),strings(p,"attachmentsFilePaths")))
-      "issueAssetIfa" -> rgbDto(w.issueAssetIfa(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },strings(p,"inflationAmounts").map { it.toULong() },optional(p,"rejectListUrl"),false,null,false))
+      "issueAssetIfa" -> rgbDto(w.issueAssetIfa(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },strings(p,"inflationAmounts").map { it.toULong() },optional(p,"rejectListUrl"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
       "inflate" -> rgbDto(w.inflate(online(s),p.getString("assetId"),strings(p,"amounts").map { it.toULong() },amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte()))
       "burn" -> rgbDto(w.burn(online(s),p.getString("assetId"),amount(p,"amount"),optional(p,"burnReason"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte()))
       "createUtxosBegin" -> w.createUtxosBegin(online(s),p.getBoolean("upTo"),if(p.isNull("num")) null else number(p,"num",255).toUByte(),if(p.isNull("size")) null else number(p,"size",0xffffffffL).toUInt(),amount(p,"feeRate"),p.getBoolean("skipSync"),false)
@@ -619,7 +655,9 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "sendBtcEnd" -> w.sendBtcEnd(online(s),p.getString("signedPsbt"))
       "listPendingVanillaTxs" -> w.listPendingVanillaTxs().map { rgbDto(it) }
       "abortPendingVanillaTx" -> { w.abortPendingVanillaTx(p.getString("txid")); null }
-      "sendBegin" -> sendBegin(s,p)
+      "sendBegin" -> sendBegin(s,p,listOf(sendItem(p)),null)
+      "sendBatch" -> send(s,p,batchItems(p),batchExpiry(p))
+      "sendBatchBegin" -> sendBegin(s,p,batchItems(p),batchExpiry(p))
       "sendEnd" -> rgbDto(w.sendEnd(online(s),p.getString("signedPsbt")))
       "inflateBegin" -> w.inflateBegin(online(s),p.getString("assetId"),strings(p,"amounts").map { it.toULong() },amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),false).psbt
       "inflateEnd" -> rgbDto(w.inflateEnd(online(s),p.getString("signedPsbt")))
@@ -630,14 +668,9 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "burnEnd" -> rgbDto(w.burnEnd(online(s),p.getString("signedPsbt")))
       "signPsbt" -> w.signPsbt(p.getString("psbt"))
       "failTransfers" -> w.failTransfers(online(s),if(p.isNull("batchTransferIdx")) null else number(p,"batchTransferIdx",Int.MAX_VALUE.toLong()).toInt(),p.getBoolean("noAssetOnly"),p.getBoolean("skipSync"))
-      "refresh" -> refreshed(w.refresh(online(s),null,emptyList(),p.getBoolean("skipSync")))
+      "refresh" -> refreshed(w.refresh(online(s),optional(p,"assetId"),refreshFilter(p),p.getBoolean("skipSync")))
       "deleteTransfers" -> w.deleteTransfers(if(p.isNull("batchTransferIdx")) null else number(p,"batchTransferIdx",Int.MAX_VALUE.toLong()).toInt(),p.getBoolean("noAssetOnly"))
       "drainTo" -> w.drainTo(online(s),p.getString("address"),amount(p,"feeRate"))
-      "sendBtcDryRun" -> try {
-        mapOf("psbt" to w.sendBtcBegin(online(s),p.getString("address"),amount(p,"amount"),amount(p,"feeRate"),false,true),"needed" to null,"available" to null)
-      } catch (e: RgbLibException.InsufficientBitcoins) {
-        mapOf("psbt" to null,"needed" to e.needed.toString(),"available" to e.available.toString())
-      }
       "drainToBegin" -> w.drainToBegin(online(s),p.getString("address"),amount(p,"feeRate"),false)
       "drainToEnd" -> w.drainToEnd(online(s),p.getString("signedPsbt"))
       "provideOutOfBandAck" -> w.provideOutOfBandAck(online(s),p.getString("recipientId"))?.let { rgbDto(it) }

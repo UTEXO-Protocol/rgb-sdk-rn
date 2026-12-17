@@ -43,7 +43,7 @@ class RgbLibSessionStoreInstrumentationTest {
     val root = File(context.cacheDir, "rgb-lib-instrumentation-${System.nanoTime()}")
     val params = mutableMapOf<String, Any?>(
       "dataDir" to root.resolve("source").path, "network" to "regtest",
-      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to true, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false,
+      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to true, "reuseColoredAddresses" to false, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false,
       "mnemonic" to "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
     )
     var active: String? = null
@@ -52,7 +52,7 @@ class RgbLibSessionStoreInstrumentationTest {
     try {
       active = store.execute("openWallet", params) as String
       val identity = call("getWalletIdentity")
-      val address = call("getAddress", mapOf("rotate" to false))
+      val address = call("getAddress")
       assertTrue((address as String).startsWith("bcrt1p"))
       assertEquals("WALLET_STORAGE_IN_USE", bridgeCode { store.execute("openWallet", params) })
       assertTrue((call("listAssets", mapOf("filterAssetSchemas" to emptyList<String>())) as List<*>).isEmpty())
@@ -110,7 +110,7 @@ class RgbLibSessionStoreInstrumentationTest {
       val custom = store.execute("openWallet", customParams) as String
       try {
         assertEquals("signet_custom", (store.execute("getWalletIdentity", mapOf("handle" to custom)) as Map<*, *>)["network"])
-        assertTrue((store.execute("getAddress", mapOf("handle" to custom, "rotate" to false)) as String).startsWith("tb1"))
+        assertTrue((store.execute("getAddress", mapOf("handle" to custom)) as String).startsWith("tb1"))
         val customReceive = store.execute("receive", mapOf(
           "handle" to custom, "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,
           "expirationTimestamp" to expiry, "transportEndpoints" to emptyList<String>(), "minConfirmations" to 1.0, "receiveAmountPolicy" to "Whatever"
@@ -135,7 +135,7 @@ class RgbLibSessionStoreInstrumentationTest {
       call("closeWallet"); active = null
       active = store.execute("openWallet", params) as String
       assertEquals(identity, call("getWalletIdentity"))
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertEquals("WALLET_PROFILE_MISMATCH", bridgeCode { store.execute("openWallet", params + ("network" to "signet")) })
 
@@ -151,14 +151,14 @@ class RgbLibSessionStoreInstrumentationTest {
       store.execute("restoreBackup", restore)
       active = store.execute("openWallet", params + ("dataDir" to restore["dataDir"])) as String
       assertEquals(identity, call("getWalletIdentity"))
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       val byteRestore = mapOf("dataDir" to root.resolve("byte-restored").path, "backupPath" to byteBackup.path, "password" to "smoke-test-password")
       store.execute("restoreBackup", byteRestore)
       val replaced = params + ("dataDir" to byteRestore["dataDir"])
       active = store.execute("openWallet", replaced) as String
       assertEquals(identity, call("getWalletIdentity"))
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
 
       // The VSS state lives with the wallet, and no restore brings back the one in a backup.
       fun vssState() = (call("backupInfo") as Map<*, *>)["vssState"]
@@ -166,7 +166,6 @@ class RgbLibSessionStoreInstrumentationTest {
       call("setVssState", mapOf("state" to "known-old"))
       assertEquals("known-old", vssState())
       val withState = call("exportBackup", mapOf("password" to "smoke-test-password")) as String
-      val rotated = call("getAddress", mapOf("rotate" to true))
       call("closeWallet"); active = null
       val fingerprint = (identity as Map<*, *>)["masterFingerprint"] as String
       val replace = mapOf(
@@ -174,6 +173,8 @@ class RgbLibSessionStoreInstrumentationTest {
         "replaceFingerprint" to fingerprint, "vssState" to "known-new"
       )
       assertEquals("RGB_LIB_WrongPassword", rgbLibCode { store.execute("restoreBackupBytes", replace + ("password" to "wrong")) })
+      // With reuseAddresses every copy has the same address: the VSS state tells the previous
+      // wallet ("known-old") from the restored one ("known-new").
       // A restored wallet that does not open: the previous one and its state come back.
       store.execute("restoreBackupBytes", replace)
       val walletDir = File(byteRestore["dataDir"] as String, fingerprint)
@@ -182,7 +183,7 @@ class RgbLibSessionStoreInstrumentationTest {
       corruptWallet()
       assertEquals("RESTORE_ROLLED_BACK", bridgeCode { store.execute("openWallet", replaced) })
       active = store.execute("openWallet", replaced) as String
-      assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       assertEquals("known-old", vssState())
       call("closeWallet"); active = null
 
@@ -191,7 +192,7 @@ class RgbLibSessionStoreInstrumentationTest {
       // Opens the wallet, checks that it is the previous one, and closes it.
       fun checkPrevious() {
         active = store.execute("openWallet", replaced) as String
-        assertEquals(rotated, call("getAddress", mapOf("rotate" to false)))
+        assertEquals(address, call("getAddress"))
         assertEquals("known-old", vssState())
         assertFalse(previous.exists())
         call("closeWallet"); active = null
@@ -237,20 +238,20 @@ class RgbLibSessionStoreInstrumentationTest {
       store.execute("restoreBackupBytes", replace)
       active = store.execute("openWallet", replaced) as String
       assertFalse(previous.exists())
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       assertEquals("known-new", vssState())
       call("closeWallet"); active = null
       unblockDeleting()
       active = store.execute("openWallet", replaced) as String
       assertFalse(discarded.exists())
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertTrue(keptWallets().isEmpty())
 
       // With keepReplaced, the replaced wallet is kept next to the restored one.
       store.execute("restoreBackupBytes", replace + ("keepReplaced" to true))
       active = store.execute("openWallet", replaced) as String
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertFalse(previous.exists())
       assertFalse(discarded.exists())
@@ -262,7 +263,7 @@ class RgbLibSessionStoreInstrumentationTest {
       assertTrue(File(previous, "rgb-sdk-profile.json").delete())
       active = store.execute("openWallet", replaced) as String
       assertFalse(previous.exists())
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertEquals(2, keptWallets().size)
 
@@ -272,13 +273,13 @@ class RgbLibSessionStoreInstrumentationTest {
       kept.copyRecursively(File(keptOnly, kept.name))
       store.execute("restoreBackupBytes", replace + mapOf("dataDir" to keptOnly.path, "replaceFingerprint" to null, "vssState" to null))
       active = store.execute("openWallet", params + ("dataDir" to keptOnly.path)) as String
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       call("closeWallet"); active = null
       assertTrue(File(keptOnly, kept.name).exists())
       val local = root.resolve("state-restored").path
       store.execute("restoreBackupBytes", replace + mapOf("dataDir" to local, "replaceFingerprint" to null, "vssState" to null))
       active = store.execute("openWallet", params + ("dataDir" to local)) as String
-      assertEquals(address, call("getAddress", mapOf("rotate" to false)))
+      assertEquals(address, call("getAddress"))
       assertEquals(null, vssState())
     } finally {
       if (active != null) call("closeWallet")
@@ -291,7 +292,7 @@ class RgbLibSessionStoreInstrumentationTest {
     val root = File(context.cacheDir, "rgb-lib-watch-only-${System.nanoTime()}")
     val full = mapOf<String, Any?>(
       "dataDir" to root.resolve("full").path, "network" to "regtest",
-      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to true, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false,
+      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to true, "reuseColoredAddresses" to false, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false,
       "mnemonic" to "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
     )
     fun open(values: Map<String, Any?>) = store.execute("openWallet", values) as String
@@ -299,7 +300,7 @@ class RgbLibSessionStoreInstrumentationTest {
     try {
       var handle = open(full)
       val identity = store.execute("getWalletIdentity", mapOf("handle" to handle))
-      val address = store.execute("getAddress", mapOf("handle" to handle, "rotate" to false))
+      val address = store.execute("getAddress", mapOf("handle" to handle))
       close(handle)
       val profile = org.json.JSONObject(root.resolve("full").resolve("rgb-sdk-profile.json").readText())
       val keys = mapOf(
@@ -310,7 +311,7 @@ class RgbLibSessionStoreInstrumentationTest {
       val watch = full + keys + mapOf("mnemonic" to null, "dataDir" to root.resolve("watch").path)
       handle = open(watch)
       assertEquals(identity, store.execute("getWalletIdentity", mapOf("handle" to handle)))
-      assertEquals(address, store.execute("getAddress", mapOf("handle" to handle, "rotate" to false)))
+      assertEquals(address, store.execute("getAddress", mapOf("handle" to handle)))
       close(handle)
       // The same keys reopen the full wallet's storage, with or without the mnemonic.
       close(open(watch + ("dataDir" to full["dataDir"])))
@@ -327,7 +328,7 @@ class RgbLibSessionStoreInstrumentationTest {
     val root = File(context.cacheDir, "rgb-lib-rejected-keys-${System.nanoTime()}")
     val params = mapOf<String, Any?>(
       "dataDir" to root.path, "network" to "regtest",
-      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to false, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false
+      "witnessVersion" to "taproot", "maxAllocationsPerUtxo" to 5.0, "reuseAddresses" to false, "reuseColoredAddresses" to false, "supportedSchemas" to listOf("Nia", "Uda", "Cfa", "Ifa", "Bfa"), "allowRecklessSchemas" to false
     )
     try {
       // rgb-lib rejects these keys after the bridge has written the profile.

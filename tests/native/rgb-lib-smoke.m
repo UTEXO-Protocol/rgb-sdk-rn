@@ -32,7 +32,7 @@ int main(void) {
     NSDictionary *badKeys = [RgbLibSwiftHelper execute:@"openWallet" params:@{
       @"dataDir":badKeysDir, @"network":@"regtest", @"witnessVersion":@"taproot",
       @"accountXpubVanilla":@"tpubNotAValidKey", @"accountXpubColored":@"tpubNotAValidKey",
-      @"masterFingerprint":@"abcdef12", @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@NO, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
+      @"masterFingerprint":@"abcdef12", @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@NO, @"reuseColoredAddresses":@NO, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
     }];
     check(badKeys[@"error"] != nil, "Invalid public keys opened a wallet");
     NSArray *left = [NSFileManager.defaultManager contentsOfDirectoryAtPath:badKeysDir error:nil];
@@ -40,17 +40,17 @@ int main(void) {
     NSString *recovered = call(@"openWallet", @{
       @"dataDir":badKeysDir, @"network":@"regtest", @"witnessVersion":@"taproot",
       @"mnemonic":@"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@NO, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
+      @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@NO, @"reuseColoredAddresses":@NO, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
     });
     call(@"closeWallet", @{@"handle":recovered});
     NSMutableDictionary *params = [@{
       @"dataDir":root, @"network":@"regtest", @"witnessVersion":@"taproot",
       @"mnemonic":@"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@YES, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
+      @"maxAllocationsPerUtxo":@5, @"reuseAddresses":@YES, @"reuseColoredAddresses":@NO, @"supportedSchemas":@[@"Nia",@"Uda",@"Cfa",@"Ifa",@"Bfa"], @"allowRecklessSchemas":@NO
     } mutableCopy];
     NSString *handle = call(@"openWallet", params);
     NSDictionary *identity = call(@"getWalletIdentity", @{@"handle":handle});
-    NSString *address = call(@"getAddress", @{@"handle":handle, @"rotate":@NO});
+    NSString *address = call(@"getAddress", @{@"handle":handle});
     check([address hasPrefix:@"bcrt1p"], "Wrong address type");
     NSDictionary *busy = [RgbLibSwiftHelper execute:@"openWallet" params:params];
     check([busy[@"error"][@"code"] isEqual:@"WALLET_STORAGE_IN_USE"], "Storage lease did not reject a second wallet");
@@ -191,7 +191,7 @@ int main(void) {
     NSString *custom = call(@"openWallet", customParams);
     NSDictionary *customIdentity = call(@"getWalletIdentity", @{@"handle":custom});
     check([customIdentity[@"network"] isEqual:@"signet_custom"], "Custom signet identity has another network");
-    check([call(@"getAddress", @{@"handle":custom, @"rotate":@NO}) hasPrefix:@"tb1"], "Custom signet address must be tb1");
+    check([call(@"getAddress", @{@"handle":custom}) hasPrefix:@"tb1"], "Custom signet address must be tb1");
     NSDictionary *customReceive = call(@"receive", @{
       @"handle":custom, @"witness":@YES, @"assetId":NSNull.null,
       @"amount":@"5", @"expirationTimestamp":expiry,
@@ -235,7 +235,7 @@ int main(void) {
     call(@"closeWallet", @{@"handle":handle});
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed on reopen");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Cached address changed on reopen");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "The reused address changed on reopen");
     call(@"closeWallet", @{@"handle":handle});
     params[@"network"] = @"signet";
     NSDictionary *mismatch = [RgbLibSwiftHelper execute:@"openWallet" params:params];
@@ -262,14 +262,14 @@ int main(void) {
     params[@"dataDir"] = restored;
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Restored identity changed");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Restored address changed");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Restored address changed");
     call(@"closeWallet", @{@"handle":handle});
     NSString *byteRestored = [base stringByAppendingPathComponent:@"byte-restored"];
     call(@"restoreBackup", @{@"dataDir":byteRestored, @"backupPath":byteBackup, @"password":@"smoke-test-password"});
     params[@"dataDir"] = byteRestored;
     handle = call(@"openWallet", params);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after restoring exported bytes");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Address changed after restoring exported bytes");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Address changed after restoring exported bytes");
 
     // backupInfo, and restoreBackupBytes replacing the closed wallet (VSS restore).
     NSDictionary *info = call(@"backupInfo", @{@"handle":handle});
@@ -279,8 +279,8 @@ int main(void) {
     // A backup made now has this state inside; a restore must not bring it back.
     NSString *withState = call(@"exportBackup", @{@"handle":handle, @"password":@"smoke-test-password"});
     NSString *fingerprint = call(@"getWalletIdentity", @{@"handle":handle})[@"masterFingerprint"];
-    NSString *rotated = call(@"getAddress", @{@"handle":handle, @"rotate":@YES});
-    check(![rotated isEqual:address], "Rotation kept the backed-up address");
+    // With reuseAddresses every copy has the same address: the VSS state tells the previous
+    // wallet ("known-old") from the restored one ("known-new").
     NSDictionary *replace = @{@"backupBase64":exported, @"password":@"smoke-test-password", @"dataDir":byteRestored, @"replaceFingerprint":fingerprint, @"vssState":@"known-new"};
     NSDictionary *inUse = [RgbLibSwiftHelper execute:@"restoreBackupBytes" params:replace];
     check([inUse[@"error"][@"code"] isEqual:@"WALLET_STORAGE_IN_USE"], "A replacing restore ran on an open wallet");
@@ -292,7 +292,7 @@ int main(void) {
     otherWallet[@"replaceFingerprint"] = @"ffffffff";
     check([[RgbLibSwiftHelper execute:@"restoreBackupBytes" params:otherWallet][@"error"][@"code"] isEqual:@"WALLET_PROFILE_MISMATCH"], "Replaced a wallet with another fingerprint");
     handle = call(@"openWallet", params);
-    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "A failed restore changed the wallet");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "A failed restore changed the wallet");
     check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "A failed restore or a reopen changed the VSS state");
     call(@"closeWallet", @{@"handle":handle});
 
@@ -314,14 +314,14 @@ int main(void) {
     check([rolledBack[@"error"][@"code"] isEqual:@"RESTORE_ROLLED_BACK"], "A restored wallet that does not open was kept");
     check(![fm fileExistsAtPath:previous], "Rollback left the set-aside directory");
     handle = call(@"openWallet", params);
-    check([rotated isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Rollback did not bring the previous wallet back");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Rollback did not bring the previous wallet back");
     check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-old"], "Rollback did not bring the previous VSS state back");
     call(@"closeWallet", @{@"handle":handle});
 
     // Opens the wallet, checks that it is the previous one, and closes it.
     void (^checkPrevious)(NSString *) = ^(NSString *when) {
       NSString *opened = call(@"openWallet", params);
-      check([rotated isEqual:call(@"getAddress", @{@"handle":opened, @"rotate":@NO})], [when stringByAppendingString:@": not the previous wallet"].UTF8String);
+      check([address isEqual:call(@"getAddress", @{@"handle":opened})], [when stringByAppendingString:@": not the previous wallet"].UTF8String);
       check([call(@"backupInfo", @{@"handle":opened})[@"vssState"] isEqual:@"known-old"], [when stringByAppendingString:@": not the previous VSS state"].UTF8String);
       check(![fm fileExistsAtPath:previous], [when stringByAppendingString:@": the set-aside directory is left"].UTF8String);
       call(@"closeWallet", @{@"handle":opened});
@@ -377,13 +377,13 @@ int main(void) {
     NSArray *afterReplace = [fm contentsOfDirectoryAtPath:byteRestored error:nil];
     check(![afterReplace containsObject:@".restore"] && ![afterReplace containsObject:@".restore-previous"], "Opening the restored wallet left staging directories");
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Identity changed after a replacing restore");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Replacing restore kept the newer address");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Replacing restore changed the address");
     check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:@"known-new"], "Replacing restore did not install its VSS state");
     call(@"closeWallet", @{@"handle":handle});
     unblockDeleting();
     handle = call(@"openWallet", params);
     check(![fm fileExistsAtPath:discarded], "The replaced wallet was not deleted later");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The cleanup changed the restored wallet");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "The cleanup changed the restored wallet");
     call(@"closeWallet", @{@"handle":handle});
     check(keptWallets().count == 0, "A restore without keepReplaced kept the replaced wallet");
 
@@ -392,7 +392,7 @@ int main(void) {
     keepReplace[@"keepReplaced"] = @YES;
     call(@"restoreBackupBytes", keepReplace);
     handle = call(@"openWallet", params);
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "A kept restore did not install the backup");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "A kept restore did not install the backup");
     call(@"closeWallet", @{@"handle":handle});
     check(![fm fileExistsAtPath:previous], "Keeping left the set-aside directory");
     check(![fm fileExistsAtPath:discarded], "The kept wallet was deleted");
@@ -404,7 +404,7 @@ int main(void) {
     [fm createDirectoryAtPath:previous withIntermediateDirectories:NO attributes:nil error:nil];
     check([fm moveItemAtPath:walletDir toPath:[previous stringByAppendingPathComponent:fingerprint] error:nil], "Could not simulate an interrupted restore");
     handle = call(@"openWallet", params);
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Open did not recover the set-aside wallet");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Open did not recover the set-aside wallet");
     check(![fm fileExistsAtPath:previous], "Recovery left the set-aside directory");
     call(@"closeWallet", @{@"handle":handle});
     // Killed after installing the new wallet: it opens, so open drops the old one.
@@ -454,7 +454,7 @@ int main(void) {
     for (NSString *dir in @[stateBytes, statePath]) {
       params[@"dataDir"] = dir;
       handle = call(@"openWallet", params);
-      check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "The backup with a VSS state did not restore");
+      check([address isEqual:call(@"getAddress", @{@"handle":handle})], "The backup with a VSS state did not restore");
       check([call(@"backupInfo", @{@"handle":handle})[@"vssState"] isEqual:NSNull.null], "A local restore brought a VSS state back");
       call(@"closeWallet", @{@"handle":handle});
     }
@@ -470,7 +470,7 @@ int main(void) {
     watch[@"masterFingerprint"] = profile[@"masterFingerprint"];
     handle = call(@"openWallet", watch);
     check([identity isEqual:call(@"getWalletIdentity", @{@"handle":handle})], "Watch-only identity differs from the full wallet");
-    check([address isEqual:call(@"getAddress", @{@"handle":handle, @"rotate":@NO})], "Watch-only address differs from the full wallet");
+    check([address isEqual:call(@"getAddress", @{@"handle":handle})], "Watch-only address differs from the full wallet");
     call(@"closeWallet", @{@"handle":handle});
     // The same keys reopen the full wallet's storage watch-only.
     watch[@"dataDir"] = restored;

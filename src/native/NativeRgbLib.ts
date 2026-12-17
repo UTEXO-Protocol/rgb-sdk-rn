@@ -301,10 +301,13 @@ export interface Spec extends TurboModule {
     masterFingerprint: string | null,
     witnessVersion: string,
     maxAllocationsPerUtxo: number,
+    /** rgb-lib `WalletData.addressReuseVanilla`. */
     reuseAddresses: boolean,
     /** rgb-lib `AssetSchema` names (`Nia`, `Uda`, `Cfa`, `Ifa`, `Bfa`). */
     supportedSchemas: string[],
-    allowRecklessSchemas: boolean
+    allowRecklessSchemas: boolean,
+    /** rgb-lib `WalletData.addressReuseColoredAuto`. */
+    reuseColoredAddresses: boolean
   ): Promise<string>;
   closeWallet(handle: string): Promise<void>;
   getWalletIdentity(handle: string): Promise<NativeIdentity>;
@@ -322,7 +325,8 @@ export interface Spec extends TurboModule {
     proxyEndpoints: string[],
     proxyAuthKeys: string[]
   ): Promise<void>;
-  getAddress(handle: string, rotate: boolean): Promise<string>;
+  /** rgb-lib `getAddress`: a new address unless vanilla address reuse is on. */
+  getAddress(handle: string): Promise<string>;
   getBtcBalance(
     handle: string,
     skipSync: boolean
@@ -430,7 +434,10 @@ export interface Spec extends TurboModule {
     precision: number,
     amounts: string[],
     inflationAmounts: string[],
-    rejectListUrl: string | null
+    rejectListUrl: string | null,
+    linkRight: boolean,
+    linkedFromContract: string | null,
+    skipContractChecks: boolean
   ): Promise<NativeAsset>;
   inflate(
     handle: string,
@@ -514,9 +521,18 @@ export interface Spec extends TurboModule {
     noAssetOnly: boolean,
     skipSync: boolean
   ): Promise<boolean>;
+  /**
+   * rgb-lib `refresh(assetId, filter, skipSync)`. The filter is given as the
+   * `RefreshTransferStatus` names (`WaitingCounterparty`,
+   * `WaitingConfirmations`) of the incoming and of the outgoing transfers to
+   * refresh; both empty refreshes every pending transfer.
+   */
   refresh(
     handle: string,
-    skipSync: boolean
+    skipSync: boolean,
+    assetId: string | null,
+    incomingStatuses: string[],
+    outgoingStatuses: string[]
   ): Promise<NativeRefreshedTransfer[]>;
   deleteTransfers(
     handle: string,
@@ -662,7 +678,7 @@ export interface Spec extends TurboModule {
   ): Promise<NativeAsset>;
   inspectPsbt(handle: string, psbt: string): Promise<NativePsbtInspection>;
   getDescriptors(handle: string): Promise<{ colored: string; vanilla: string }>;
-  /** rgb-lib `drainToBegin` (reserves the inputs); spends colored UTXOs too. */
+  /** rgb-lib `drainToBegin(dryRun = false)` (reserves the inputs); spends colored UTXOs too. */
   drainToBegin(
     handle: string,
     address: string,
@@ -687,21 +703,40 @@ export interface Spec extends TurboModule {
   ): Promise<{ psbt: string; batchTransferIdx: number | null }>;
   linkEnd(handle: string, signedPsbt: string): Promise<NativeOperation>;
   /**
-   * rgb-lib `sendBtcBegin` as a dry run (vanilla UTXOs only, nothing
-   * reserved; it syncs the vanilla keychain). Resolves with the PSBT, or,
-   * when the vanilla UTXOs do not cover `amount` and the fee, with rgb-lib's
-   * `InsufficientBitcoins` `needed` and `available` (decimal strings).
+   * rgb-lib `send` with several recipients: one per index of the parallel
+   * arrays. An empty string is an absent value (`assetIds`, `amounts`,
+   * `witnessAmountsSat`, `witnessBlindings`, `expirationTimestamp`).
+   * Recipients of one asset go in one `recipientMap` entry. Without
+   * `expirationTimestamp` the transfer expires as a single send's does, by
+   * the invoice that expires first.
    */
-  sendBtcDryRun(
+  sendBatch(
     handle: string,
-    address: string,
-    amount: string,
-    feeRate: string
-  ): Promise<{
-    psbt: string | null;
-    needed: string | null;
-    available: string | null;
-  }>;
+    invoices: string[],
+    assetIds: string[],
+    amounts: string[],
+    witnessAmountsSat: string[],
+    witnessBlindings: string[],
+    donation: boolean,
+    feeRate: string,
+    minConfirmations: number,
+    expirationTimestamp: string,
+    senderTransportEndpoint: string
+  ): Promise<NativeOperation>;
+  /** {@link sendBatch} as rgb-lib `sendBegin` (reserves the inputs); the unsigned PSBT. */
+  sendBatchBegin(
+    handle: string,
+    invoices: string[],
+    assetIds: string[],
+    amounts: string[],
+    witnessAmountsSat: string[],
+    witnessBlindings: string[],
+    donation: boolean,
+    feeRate: string,
+    minConfirmations: number,
+    expirationTimestamp: string,
+    senderTransportEndpoint: string
+  ): Promise<string>;
 }
 
 // Looked up without throwing: a missing native module is reported when a wallet

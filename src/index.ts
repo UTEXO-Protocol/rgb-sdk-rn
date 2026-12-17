@@ -44,9 +44,6 @@ export type {
   RgbLibRnIssueAssetBfaParams,
   RgbLibRnPsbtInspection,
   RgbLibRnWalletDescriptors,
-  RgbLibRnDrainParams,
-  RgbLibRnDrainBeginResult,
-  RgbLibRnDeleteTransfersParams,
   RgbLibRnLinkParams,
   RgbLibRnLinkBeginResult,
 } from './wallet/wallet-api';

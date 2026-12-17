@@ -1,8 +1,8 @@
 import type {
   AssetCFA,
   AssetUDA,
-  AssignmentType,
   BtcBalance,
+  DrainToParams,
   EstimateFeeResult,
   IBeginEndFlows,
   IPendingVanillaTxs,
@@ -10,13 +10,15 @@ import type {
   IRgbAssets,
   IOnchainTransfers,
   IWalletLifecycle,
+  OnchainSendBatchRequestModel,
   OnchainSendRequestModel,
   Outpoint,
-  InvoiceData,
   Network,
-  TransferKind,
-  Unspent,
+  RefreshOptions,
   VssBackupInfo,
+  WalletInvoiceData,
+  WalletTransfer as CoreWalletTransfer,
+  WalletUnspent,
   WalletBackupResponse,
   WalletCapabilities,
 } from '@utexo/rgb-sdk-core';
@@ -35,7 +37,6 @@ import type {
   ReadOptions,
   ReceiveParams,
   RgbLibRnSendOptions,
-  Transfer,
   AssetBfa,
 } from './types';
 import type { RefreshTransfersResult } from './refresh-types';
@@ -48,40 +49,13 @@ export interface WalletIdentity {
   protocol: WalletProtocol;
   network: Network;
 }
-/** Additions in RGB 0.11.2 without changing the legacy RLN/core declarations. */
-export interface WalletAssignment {
-  type: AssignmentType | 'MintRight' | 'LinkRight';
-  amount?: number;
-  amountBaseUnits?: string;
-}
-export type WalletTransfer = Omit<
-  Transfer,
-  'kind' | 'assignments' | 'requestedAssignment' | 'changeUtxo'
-> & {
-  kind: TransferKind | 'Mint' | 'Link';
-  assignments: WalletAssignment[];
-  requestedAssignment?: WalletAssignment;
+// Core v2's wallet models: RGB amounts are exact `bigint` base units.
+export type { WalletInvoiceData, WalletUnspent };
+export type { WalletAssignment } from '@utexo/rgb-sdk-core';
+/** Core's `WalletTransfer`; this engine always reports `changeUtxos`. */
+export type WalletTransfer = CoreWalletTransfer & {
   /** Every change output of the transfer; empty when it has none. */
-  changeUtxos: NonNullable<Transfer['changeUtxo']>[];
-  /** @deprecated A transfer can have several change outputs; use `changeUtxos`. This is its first element. */
-  changeUtxo?: Transfer['changeUtxo'];
-};
-export type WalletUnspent = Omit<Unspent, 'rgbAllocations'> & {
-  rgbAllocations: {
-    assetId?: string;
-    assignment: WalletAssignment;
-    settled: boolean;
-  }[];
-};
-export type WalletInvoiceData = Omit<
-  InvoiceData,
-  'assignment' | 'assetSchema'
-> & {
-  assignment: WalletAssignment;
-  assetSchema?: InvoiceData['assetSchema'] | 'Bfa';
-  publicKey?: string;
-  encryption?: 'Required' | 'Optional' | 'Unsupported';
-  unknownQueryParams?: Readonly<Record<string, string>>;
+  changeUtxos: Outpoint[];
 };
 
 export interface WalletHistory {
@@ -96,7 +70,11 @@ export interface WalletHistory {
     txid: string,
     options?: ReadOptions | boolean
   ): ReturnType<IRgbAssets['listTransactions']>;
-  refresh(options?: ReadOptions): Promise<RefreshTransfersResult>;
+  /**
+   * Refreshes pending transfers: all of them, or those of `assetId` and of
+   * the statuses and directions in `filter`.
+   */
+  refresh(options?: RefreshOptions): Promise<RefreshTransfersResult>;
   refreshWallet(): Promise<void>;
   refreshTransfers(skipSync?: boolean): Promise<RefreshTransfersResult>;
   syncWallet(): Promise<void>;
@@ -245,12 +223,16 @@ export interface RgbLibRnImportContractOptions {
 }
 export interface WalletMaintenance {
   /**
-   * Sends the whole vanilla BTC balance to `address`, with no change;
-   * returns the txid. Colored UTXOs (and their assets) stay. To send those
-   * too, use `drainWalletTo`.
+   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
+   * `address` and returns the txid. **It destroys every RGB asset of the
+   * wallet**, so `destroyAssets: true` is required (else `INVALID_PARAMS`,
+   * before anything else). To move BTC only, use `sendBtc`.
    */
-  drainTo(params: { address: string; feeRate?: number }): Promise<string>;
-  /** Removes failed transfers from the local database. */
+  drainTo(params: DrainToParams): Promise<string>;
+  /**
+   * rgb-lib's `deleteTransfers`: removes failed transfers from the local
+   * database, one batch or all; resolves `true` when any was deleted.
+   */
   deleteTransfers(params?: {
     batchTransferIdx?: number;
     noAssetOnly?: boolean;
@@ -300,6 +282,14 @@ export interface WalletRgb
   /** With `outOfBand: true`, pays an invoice without transport endpoint. */
   onchainSend(
     params: OnchainSendRequestModel & RgbLibRnSendOptions
+  ): ReturnType<IOnchainTransfers['onchainSend']>;
+  /**
+   * Pays several invoices in one transaction (rgb-lib `send` with several
+   * recipients; those of one asset share one entry). Every invoice needs a
+   * transport endpoint.
+   */
+  onchainSendBatch(
+    params: OnchainSendBatchRequestModel
   ): ReturnType<IOnchainTransfers['onchainSend']>;
 }
 /** `provideOutOfBandConsignment()` options. */
@@ -351,29 +341,6 @@ export interface RgbLibRnPsbtInspection {
 export interface RgbLibRnWalletDescriptors {
   colored: string;
   vanilla: string;
-}
-/**
- * `drainWalletTo()`: rgb-lib's `drainTo`. Sends every UTXO of the wallet,
- * colored ones included, to `address`, which **destroys the wallet's RGB
- * assets**. `destroyAssets: true` is required to say so.
- */
-export interface RgbLibRnDrainParams {
-  address: string;
-  /** sat/vB. Default: the SDK's fee rate. */
-  feeRate?: number;
-  /** Must be `true`: the colored UTXOs are spent and their assets destroyed. */
-  destroyAssets: true;
-}
-export interface RgbLibRnDrainBeginResult {
-  /** The unsigned PSBT (base64) to show and sign. */
-  psbt: string;
-  txid: string;
-}
-/** `deleteFailedTransfers()`: one failed batch, or every failed one. */
-export interface RgbLibRnDeleteTransfersParams {
-  batchTransferIdx?: number;
-  /** Without `batchTransferIdx`: only the transfers with no asset. */
-  noAssetOnly?: boolean;
 }
 /** `link()`: links an IFA or BFA asset that has the link right to another contract. */
 export interface RgbLibRnLinkParams {
@@ -431,29 +398,6 @@ export interface WalletRgbLibOnly {
    * them as the mnemonic.
    */
   getDescriptors(): Promise<RgbLibRnWalletDescriptors>;
-  /**
-   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
-   * `address`. **It destroys the wallet's RGB assets**, so
-   * `destroyAssets: true` is required. Resolves with the txid.
-   */
-  drainWalletTo(params: RgbLibRnDrainParams): Promise<string>;
-  /**
-   * {@link drainWalletTo} in two steps: the unsigned PSBT to sign elsewhere,
-   * with its inputs reserved until {@link drainWalletEnd} or
-   * `abortPendingVanillaTx`.
-   */
-  drainWalletBegin(
-    params: RgbLibRnDrainParams
-  ): Promise<RgbLibRnDrainBeginResult>;
-  /** Broadcasts a signed {@link drainWalletBegin} PSBT. */
-  drainWalletEnd(params: { signedPsbt: string }): Promise<{ txid: string }>;
-  /**
-   * rgb-lib's `deleteTransfers`: deletes failed transfers, one batch or all.
-   * Resolves `true` when any was deleted.
-   */
-  deleteFailedTransfers(
-    params?: RgbLibRnDeleteTransfersParams
-  ): Promise<boolean>;
   /**
    * Links an IFA or BFA asset that has the link right to another contract.
    * Mainnet needs `allowRecklessSchemas`.

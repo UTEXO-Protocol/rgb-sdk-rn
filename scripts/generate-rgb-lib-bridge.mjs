@@ -138,7 +138,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   private fun rejection(error: Throwable): Pair<String, String?> = when (error) {
     is RgbLibBridgeError -> error.code to error.message
-    is RgbLibException -> rgbLibErrorCode(error) to error.message
+    is RgbLibException -> rgbLibErrorCode(error) to rgbLibMessage(error)
     is UnsatisfiedLinkError -> "NATIVE_BACKEND_UNAVAILABLE" to "RGB Lib native library failed to load; rebuild the app"
     // Do not include request data or credentials in a bridge error.
     else -> "NATIVE_BRIDGE_ERROR" to "RGB Lib native bridge operation failed"

@@ -7,6 +7,8 @@ export type NativeBalance = {
   spendable: string;
 };
 export type NativeAssignment = { type: string; amount: string | null };
+/** rgb-lib `SendBeginResult` without its details; the index is set (not a dry run). */
+export type NativeSendBegin = { psbt: string; batchTransferIdx: number };
 export type NativeBurnBegin = {
   psbt: string;
   batchTransferIdx: number | null;
@@ -160,6 +162,10 @@ export type NativeIdentity = {
   id: string;
   network: string;
   masterFingerprint: string;
+  /** The open wallet's rgb-lib `addressReuseVanilla`. */
+  reuseAddresses: boolean;
+  /** The open wallet's rgb-lib `addressReuseColoredAuto`. */
+  reuseColoredAddresses: boolean;
 };
 
 export type NativeBackupInfo = {
@@ -301,13 +307,16 @@ export interface Spec extends TurboModule {
     masterFingerprint: string | null,
     witnessVersion: string,
     maxAllocationsPerUtxo: number,
-    /** rgb-lib `WalletData.addressReuseVanilla`. */
-    reuseAddresses: boolean,
+    /**
+     * rgb-lib `WalletData.addressReuseVanilla`; null adopts the value the
+     * wallet was created with (a new wallet: false).
+     */
+    reuseAddresses: boolean | null,
     /** rgb-lib `AssetSchema` names (`Nia`, `Uda`, `Cfa`, `Ifa`, `Bfa`). */
     supportedSchemas: string[],
     allowRecklessSchemas: boolean,
-    /** rgb-lib `WalletData.addressReuseColoredAuto`. */
-    reuseColoredAddresses: boolean
+    /** rgb-lib `WalletData.addressReuseColoredAuto`; null as for `reuseAddresses`. */
+    reuseColoredAddresses: boolean | null
   ): Promise<string>;
   closeWallet(handle: string): Promise<void>;
   getWalletIdentity(handle: string): Promise<NativeIdentity>;
@@ -485,7 +494,7 @@ export interface Spec extends TurboModule {
     feeRate: string,
     minConfirmations: number,
     senderTransportEndpoint: string
-  ): Promise<string>;
+  ): Promise<NativeSendBegin>;
   sendEnd(handle: string, signedPsbt: string): Promise<NativeOperation>;
   inflateBegin(
     handle: string,
@@ -723,7 +732,7 @@ export interface Spec extends TurboModule {
     expirationTimestamp: string,
     senderTransportEndpoint: string
   ): Promise<NativeOperation>;
-  /** {@link sendBatch} as rgb-lib `sendBegin` (reserves the inputs); the unsigned PSBT. */
+  /** {@link sendBatch} as rgb-lib `sendBegin` (reserves the inputs). */
   sendBatchBegin(
     handle: string,
     invoices: string[],
@@ -736,7 +745,7 @@ export interface Spec extends TurboModule {
     minConfirmations: number,
     expirationTimestamp: string,
     senderTransportEndpoint: string
-  ): Promise<string>;
+  ): Promise<NativeSendBegin>;
 }
 
 // Looked up without throwing: a missing native module is reported when a wallet

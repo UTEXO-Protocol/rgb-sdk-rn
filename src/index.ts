@@ -75,8 +75,24 @@ export type {
   ValidateConsignmentParams,
   ValidatedConsignment,
 } from './wallet/rgb-lib/consignment';
-export { WalletBackendError } from './wallet/wallet-errors';
+export {
+  WalletBackendError,
+  WalletSettingMismatch,
+} from './wallet/wallet-errors';
 export type { WalletBackendErrorCode } from './wallet/wallet-errors';
+// Core contract v2 errors and types the engine's API uses (core U1, U3-U5).
+export {
+  InvalidAmountError,
+  InvalidParamsError,
+  findWalletSettingMismatch,
+} from '@utexo/rgb-sdk-core';
+export type {
+  WalletSettingMismatchError,
+  AddressReuseOptions,
+  AmountInput,
+  OnchainSendBeginResult,
+  RefreshFilterStatus,
+} from '@utexo/rgb-sdk-core';
 export {
   DEFAULT_INDEXER_URLS,
   DEFAULT_TRANSPORT_ENDPOINTS,

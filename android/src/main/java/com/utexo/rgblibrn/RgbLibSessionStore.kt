@@ -17,6 +17,33 @@ internal class RgbLibBridgeError(val code: String, message: String) : Exception(
  * Rust variant. Used for rejections and for per-transfer refresh failures.
  */
 internal fun rgbLibErrorCode(error: RgbLibException) = "RGB_LIB_" + error.javaClass.simpleName
+/**
+ * The rejection message of an rgb-lib error. `WalletSettingMismatch` carries
+ * its fields as JSON (`setting`, `expected`, `provided`), which the JS engine
+ * reads into `WALLET_SETTING_MISMATCH`; the bridge passes only a code and a
+ * message.
+ */
+internal fun rgbLibMessage(error: RgbLibException): String? = when (error) {
+  is RgbLibException.WalletSettingMismatch ->
+    JSONObject(mapOf("setting" to error.setting, "expected" to error.expected, "provided" to error.provided)).toString()
+  else -> error.message
+}
+/**
+ * `RESTORE_ROLLED_BACK`'s message: JSON with the reason and the rejection
+ * that made the restored wallet fail to open, so the app learns why (a
+ * setting mismatch, a wrong key).
+ */
+private fun rolledBack(error: Exception): String {
+  val (code, message) = when (error) {
+    is RgbLibBridgeError -> error.code to error.message
+    is RgbLibException -> rgbLibErrorCode(error) to rgbLibMessage(error)
+    else -> "NATIVE_ERROR" to "The restored wallet does not open"
+  }
+  return JSONObject(mapOf(
+    "message" to "The restored wallet does not open; the previous wallet was put back",
+    "cause" to JSONObject(mapOf("code" to code, "message" to message))
+  )).toString()
+}
 
 /**
  * Thread-safe. The registry lock is held only for handle lookup and ownership
@@ -58,6 +85,34 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
   private val sessions = mutableMapOf<String, Session>()
   private val registry = Any()
   private fun fail(message: String): Nothing = throw RgbLibBridgeError("INVALID_CONFIG", message)
+  /** A send argument rgb-lib would refuse; the JS engine checks these first. */
+  private fun invalid(message: String): Nothing = throw RgbLibBridgeError("INVALID_PARAMS", message)
+  /** A nullable boolean parameter: null when absent or null. */
+  private fun optionalBool(p: JSONObject, key: String): Boolean? = if (!p.has(key) || p.isNull(key)) null else p.getBoolean(key)
+  /**
+   * Opens the rgb-lib wallet. A reuse flag passed as null takes the value the
+   * wallet was created with: rgb-lib checks the flags against its manifest
+   * before it writes anything (WalletSettingMismatch), so a refused open
+   * leaves nothing behind and is tried again with the recorded value, at most
+   * once per flag. A new wallet, or one from before rgb-lib's manifest, gets
+   * false. A given flag is strict.
+   */
+  private fun openWallet(data: (Boolean, Boolean) -> WalletData, keys: SinglesigKeys, vanilla: Boolean?, colored: Boolean?): Wallet {
+    var v = vanilla ?: false
+    var c = colored ?: false
+    while (true) {
+      try {
+        return Wallet(data(v, c), keys)
+      } catch (error: RgbLibException.WalletSettingMismatch) {
+        val stored = error.expected.toBooleanStrictOrNull() ?: throw error
+        when {
+          error.setting == "address_reuse_vanilla" && vanilla == null && stored != v -> v = stored
+          error.setting == "address_reuse_colored_auto" && colored == null && stored != c -> c = stored
+          else -> throw error
+        }
+      }
+    }
+  }
   private fun optional(p: JSONObject, key: String): String? = if (p.isNull(key)) null else p.getString(key)
   private fun schema(name: String): AssetSchema = when (name) {
     "Nia" -> AssetSchema.NIA
@@ -166,17 +221,18 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         created = true
       }
       wallet = try {
-        Wallet(
-          // rgb-lib records both address-reuse flags when it creates the wallet and
-          // refuses another value later (WalletSettingMismatch).
-          WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas"), p.getBoolean("reuseAddresses"), p.getBoolean("reuseColoredAddresses")),
-          SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness)
+        // rgb-lib records both address-reuse flags when it creates the wallet and
+        // refuses another value later (WalletSettingMismatch); null adopts it.
+        openWallet(
+          { vanilla, colored -> WalletData(lease.root.path, network(net), DatabaseType.SQLITE, max, schemas, p.getBoolean("allowRecklessSchemas"), vanilla, colored) },
+          SinglesigKeys(keys.first, keys.second, null, keys.third, mnemonic, witness),
+          optionalBool(p, "reuseAddresses"), optionalBool(p, "reuseColoredAddresses")
         )
       } catch (error: Exception) {
         if (!pending) throw error
         // The restored wallet does not open: the previous one is still there.
         rollback(lease)
-        throw RgbLibBridgeError("RESTORE_ROLLED_BACK", "The restored wallet does not open; the previous wallet was put back")
+        throw RgbLibBridgeError("RESTORE_ROLLED_BACK", rolledBack(error))
       }
       // The restored wallet opens: the previous one can go, or, when the
       // restore asked for it, is kept aside for the app. If keeping it fails,
@@ -513,28 +569,30 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     val seen = mutableSetOf<String>()
     for (item in items) {
       val invoice = Invoice(item.invoice).use { it.invoiceData() }
-      if (invoice.network != network(s.profile.getString("network"))) fail("Invoice network does not match wallet")
-      if (!seen.add(invoice.recipientId)) fail("Duplicate recipient")
-      if (item.assetId != null && invoice.assetId != null && item.assetId != invoice.assetId) fail("Asset override does not match invoice")
-      val asset = invoice.assetId ?: item.assetId ?: fail("Asset ID is required")
+      if (invoice.network != network(s.profile.getString("network"))) invalid("Invoice network does not match wallet")
+      if (!seen.add(invoice.recipientId)) invalid("Duplicate recipient")
+      if (item.assetId != null && invoice.assetId != null && item.assetId != invoice.assetId) invalid("Asset override does not match invoice")
+      val asset = invoice.assetId ?: item.assetId ?: invalid("Asset ID is required")
       val n = item.amount
       val assignment = when(val a=invoice.assignment) {
         // rgb-lib makes a blank invoice `Any`; a UDA moves its one token (as rgb-sdk-web).
         Assignment.Any -> if (schemaOf(s.wallet,invoice,asset) == AssetSchema.UDA) {
-            if (n != null && n != 1UL) fail("A UDA is sent whole: amount must be 1 or absent")
+            if (n != null && n != 1UL) invalid("A UDA is sent whole: amount must be 1 or absent")
             Assignment.NonFungible
-          } else if (n != null && n > 0UL) Assignment.Fungible(n) else fail("Amount is required")
-        is Assignment.Fungible -> { if (n != null && n != a.amount) fail("Amount override does not match invoice"); a }
-        else -> { if (n != null) fail("Amount override is incompatible with invoice"); a }
+          } else if (n != null && n > 0UL) Assignment.Fungible(n) else invalid("Amount is required")
+        is Assignment.Fungible -> { if (n != null && n != a.amount) invalid("Amount override does not match invoice"); a }
+        else -> { if (n != null) invalid("Amount override is incompatible with invoice"); a }
       }
       invoice.expirationTimestamp?.let {
-        if (it <= now + 600UL) fail("Invoice expires too soon")
+        // rgb-lib needs the send to expire 300 s from now at the earliest, and
+        // 600 s before the invoice; the JS engine checks a given expiry.
+        if (expiry == null && it < now + 900UL) invalid("Invoice expires too soon")
         if (earliest == null || it - 600UL < earliest!!) earliest = it - 600UL
       }
       val witness = item.witnessAmountSat?.let { WitnessData(it,item.witnessBlinding) }
       recipients.getOrPut(asset) { mutableListOf() }.add(Recipient(invoice.recipientId,witness,assignment,invoice.transportEndpoints,invoice.publicKey,invoice.encryption,invoice.expirationTimestamp))
     }
-    if (expiry != null && expiry <= now) fail("expirationTimestamp is in the past")
+    if (expiry != null && expiry <= now) invalid("expirationTimestamp is in the past")
     return recipients to (expiry ?: earliest ?: (now+3600UL))
   }
   /** The invoice's schema, else the wallet's asset's; null when neither knows it. */
@@ -545,14 +603,18 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     val (recipients,until) = sendRequest(s,items,expiry)
     return rgbDto(s.wallet.send(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),until,p.getString("senderTransportEndpoint")))
   }
-  private fun sendBegin(s: Session,p: JSONObject,items: List<SendItem>,expiry: ULong?): String {
+  /** rgb-lib `sendBegin` (not a dry run, so it reserves the inputs and has a batch transfer). */
+  private fun sendBegin(s: Session,p: JSONObject,items: List<SendItem>,expiry: ULong?): Any {
     val (recipients,until) = sendRequest(s,items,expiry)
-    return s.wallet.sendBegin(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),until,p.getString("senderTransportEndpoint"),false).psbt
+    val begun = s.wallet.sendBegin(online(s),recipients,p.getBoolean("donation"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),until,p.getString("senderTransportEndpoint"),false)
+    return mapOf("psbt" to begun.psbt,"batchTransferIdx" to (begun.batchTransferIdx ?: throw RgbLibBridgeError("INVALID_NATIVE_RESPONSE","sendBegin returned no batch transfer")))
   }
   /** The statuses of one direction of a refresh filter. */
   private fun refreshFilter(p: JSONObject): List<RefreshFilter> {
     fun status(name: String) = when (name) {
       "WaitingCounterparty" -> RefreshTransferStatus.WAITING_COUNTERPARTY
+      "WaitingSafeHeight" -> RefreshTransferStatus.WAITING_SAFE_HEIGHT
+      "WaitingBroadcast" -> RefreshTransferStatus.WAITING_BROADCAST
       "WaitingConfirmations" -> RefreshTransferStatus.WAITING_CONFIRMATIONS
       else -> fail("Unknown refresh status")
     }
@@ -589,7 +651,11 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
         try { w.close() } finally { s.lease.close() }
         null
       }
-      "getWalletIdentity" -> mapOf("id" to s.profile.getString("id"),"network" to s.profile.getString("network"),"masterFingerprint" to s.profile.getString("masterFingerprint"))
+      "getWalletIdentity" -> {
+        val data = w.getWalletData()
+        mapOf("id" to s.profile.getString("id"),"network" to s.profile.getString("network"),"masterFingerprint" to s.profile.getString("masterFingerprint"),
+          "reuseAddresses" to data.addressReuseVanilla,"reuseColoredAddresses" to data.addressReuseColoredAuto)
+      }
       "goOnline" -> {
         val config=indexerConfig(p)
         val ids=strings(p,"evmChainIds"); val urls=strings(p,"evmRpcUrls")

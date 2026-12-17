@@ -19,7 +19,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   private fun rejection(error: Throwable): Pair<String, String?> = when (error) {
     is RgbLibBridgeError -> error.code to error.message
-    is RgbLibException -> rgbLibErrorCode(error) to error.message
+    is RgbLibException -> rgbLibErrorCode(error) to rgbLibMessage(error)
     is UnsatisfiedLinkError -> "NATIVE_BACKEND_UNAVAILABLE" to "RGB Lib native library failed to load; rebuild the app"
     // Do not include request data or credentials in a bridge error.
     else -> "NATIVE_BRIDGE_ERROR" to "RGB Lib native bridge operation failed"
@@ -42,7 +42,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
   }
   override fun getRuntimeInfo(promise: Promise) = invoke("getRuntimeInfo", mapOf(), promise)
 
-  override fun openWallet(dataDir: String, network: String, mnemonic: String?, accountXpubVanilla: String?, accountXpubColored: String?, masterFingerprint: String?, witnessVersion: String, maxAllocationsPerUtxo: Double, reuseAddresses: Boolean, supportedSchemas: ReadableArray, allowRecklessSchemas: Boolean, reuseColoredAddresses: Boolean, promise: Promise) = invoke("openWallet", mapOf("dataDir" to dataDir, "network" to network, "mnemonic" to mnemonic, "accountXpubVanilla" to accountXpubVanilla, "accountXpubColored" to accountXpubColored, "masterFingerprint" to masterFingerprint, "witnessVersion" to witnessVersion, "maxAllocationsPerUtxo" to maxAllocationsPerUtxo, "reuseAddresses" to reuseAddresses, "supportedSchemas" to supportedSchemas.toArrayList(), "allowRecklessSchemas" to allowRecklessSchemas, "reuseColoredAddresses" to reuseColoredAddresses), promise)
+  override fun openWallet(dataDir: String, network: String, mnemonic: String?, accountXpubVanilla: String?, accountXpubColored: String?, masterFingerprint: String?, witnessVersion: String, maxAllocationsPerUtxo: Double, reuseAddresses: Boolean?, supportedSchemas: ReadableArray, allowRecklessSchemas: Boolean, reuseColoredAddresses: Boolean?, promise: Promise) = invoke("openWallet", mapOf("dataDir" to dataDir, "network" to network, "mnemonic" to mnemonic, "accountXpubVanilla" to accountXpubVanilla, "accountXpubColored" to accountXpubColored, "masterFingerprint" to masterFingerprint, "witnessVersion" to witnessVersion, "maxAllocationsPerUtxo" to maxAllocationsPerUtxo, "reuseAddresses" to reuseAddresses, "supportedSchemas" to supportedSchemas.toArrayList(), "allowRecklessSchemas" to allowRecklessSchemas, "reuseColoredAddresses" to reuseColoredAddresses), promise)
 
   override fun closeWallet(handle: String, promise: Promise) = invoke("closeWallet", mapOf("handle" to handle), promise)
 

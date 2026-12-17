@@ -11,6 +11,36 @@ private struct RgbBridgeFailure: Error {
 private func rgbInvalid(_ message: String) -> RgbBridgeFailure {
   RgbBridgeFailure(code: "INVALID_CONFIG", message: message)
 }
+/// A send argument rgb-lib would refuse; the JS engine checks these first.
+private func rgbBadParam(_ message: String) -> RgbBridgeFailure {
+  RgbBridgeFailure(code: "INVALID_PARAMS", message: message)
+}
+/// The rejection message of an rgb-lib error. `WalletSettingMismatch` carries
+/// its fields as JSON (`setting`, `expected`, `provided`), which the JS engine
+/// reads into `WALLET_SETTING_MISMATCH`; the bridge passes only a code and a
+/// message.
+func rgbLibMessage(_ error: RGBLib.RgbLibError) -> String {
+  if case let .WalletSettingMismatch(setting, expected, provided) = error {
+    return rgbJsonText(["setting": setting, "expected": expected, "provided": provided])
+  }
+  return String(describing: error)
+}
+private func rgbJsonText(_ value: [String: Any]) -> String {
+  guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+        let text = String(data: data, encoding: .utf8) else { return "{}" }
+  return text
+}
+/// `RESTORE_ROLLED_BACK`'s message: JSON with the reason and the rejection
+/// that made the restored wallet fail to open, so the app learns why.
+private func rgbRolledBack(_ error: Error) -> String {
+  let cause: [String: Any]
+  switch error {
+  case let failure as RgbBridgeFailure: cause = ["code": failure.code, "message": failure.message]
+  case let failure as RGBLib.RgbLibError: cause = ["code": rgbLibErrorCode(failure), "message": rgbLibMessage(failure)]
+  default: cause = ["code": "NATIVE_ERROR", "message": "The restored wallet does not open"]
+  }
+  return rgbJsonText(["message": "The restored wallet does not open; the previous wallet was put back", "cause": cause])
+}
 /// `RGB_LIB_<Variant>`, matching the Kotlin exception subclass name for the same
 /// Rust variant. Used for rejections and for per-transfer refresh failures.
 /// The case name comes from reflection (payload cases) or the bare case text
@@ -36,6 +66,8 @@ private struct RgbParams {
     guard let value = values[key] as? Bool else { throw rgbInvalid("Invalid \(key)") }
     return value
   }
+  /// A nullable boolean: nil when absent or null.
+  func optionalBool(_ key: String) throws -> Bool? { has(key) ? try bool(key) : nil }
   func strings(_ key: String) throws -> [String] {
     guard let value = values[key] as? [String] else { throw rgbInvalid("Invalid \(key)") }
     return value
@@ -188,8 +220,33 @@ public final class RgbLibSwiftHelper: NSObject {
   public static func execute(_ operation: String, params: NSDictionary) -> NSDictionary {
     do { return ["result": try call(operation, RgbParams(values: params as? [String: Any] ?? [:]))] }
     catch let error as RgbBridgeFailure { return ["error": ["code": error.code, "message": error.message]] }
-    catch let error as RGBLib.RgbLibError { return ["error": ["code": rgbLibErrorCode(error), "message": String(describing: error)]] }
+    catch let error as RGBLib.RgbLibError { return ["error": ["code": rgbLibErrorCode(error), "message": rgbLibMessage(error)]] }
     catch { return ["error": ["code": "NATIVE_BRIDGE_ERROR", "message": "RGB Lib native bridge operation failed"]] }
+  }
+  /// Opens the rgb-lib wallet. A reuse flag passed as nil takes the value the
+  /// wallet was created with: rgb-lib checks the flags against its manifest
+  /// before it writes anything (WalletSettingMismatch), so a refused open
+  /// leaves nothing behind and is tried again with the recorded value, at most
+  /// once per flag. A new wallet, or one from before rgb-lib's manifest, gets
+  /// false. A given flag is strict.
+  private static func openWallet(_ data: (Bool, Bool) -> RGBLib.WalletData, _ keys: RGBLib.SinglesigKeys, _ vanilla: Bool?, _ colored: Bool?) throws -> RGBLib.Wallet {
+    var v = vanilla ?? false
+    var c = colored ?? false
+    while true {
+      do {
+        return try RGBLib.Wallet(walletData: data(v, c), keys: keys)
+      } catch let RGBLib.RgbLibError.WalletSettingMismatch(setting, expected, provided) {
+        let stored: Bool
+        switch expected {
+        case "true": stored = true
+        case "false": stored = false
+        default: throw RGBLib.RgbLibError.WalletSettingMismatch(setting: setting, expected: expected, provided: provided)
+        }
+        if setting == "address_reuse_vanilla" && vanilla == nil && stored != v { v = stored }
+        else if setting == "address_reuse_colored_auto" && colored == nil && stored != c { c = stored }
+        else { throw RGBLib.RgbLibError.WalletSettingMismatch(setting: setting, expected: expected, provided: provided) }
+      }
+    }
   }
   private static func open(_ p: RgbParams) throws -> String {
     let net = try p.string("network")
@@ -255,17 +312,19 @@ public final class RgbLibSwiftHelper: NSObject {
     do {
       let wallet: RGBLib.Wallet
       do {
-        wallet = try RGBLib.Wallet(
-          // rgb-lib records both address-reuse flags when it creates the wallet and
-          // refuses another value later (WalletSettingMismatch).
-          walletData: RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: rgbNetworkFromName(net), databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless, addressReuseVanilla: p.bool("reuseAddresses"), addressReuseColoredAuto: p.bool("reuseColoredAddresses")),
-          keys: RGBLib.SinglesigKeys(accountXpubVanilla: keys.vanilla, accountXpubColored: keys.colored, vanillaKeychain: nil, masterFingerprint: keys.fingerprint, mnemonic: mnemonic, witnessVersion: witness)
+        // rgb-lib records both address-reuse flags when it creates the wallet and
+        // refuses another value later (WalletSettingMismatch); nil adopts it.
+        let network = try rgbNetworkFromName(net)
+        wallet = try openWallet(
+          { vanilla, colored in RGBLib.WalletData(dataDir: lease.root.path, bitcoinNetwork: network, databaseType: .sqlite, maxAllocationsPerUtxo: max, supportedSchemas: schemas, allowRecklessSchemas: reckless, addressReuseVanilla: vanilla, addressReuseColoredAuto: colored) },
+          RGBLib.SinglesigKeys(accountXpubVanilla: keys.vanilla, accountXpubColored: keys.colored, vanillaKeychain: nil, masterFingerprint: keys.fingerprint, mnemonic: mnemonic, witnessVersion: witness),
+          try p.optionalBool("reuseAddresses"), try p.optionalBool("reuseColoredAddresses")
         )
       } catch {
         guard pending else { throw error }
         // The restored wallet does not open: the previous one is still there.
         try rollback(lease)
-        throw RgbBridgeFailure(code: "RESTORE_ROLLED_BACK", message: "The restored wallet does not open; the previous wallet was put back")
+        throw RgbBridgeFailure(code: "RESTORE_ROLLED_BACK", message: rgbRolledBack(error))
       }
       // The restored wallet opens: the previous one can go, or, when the
       // restore asked for it, is kept aside for the app. If keeping it fails,
@@ -674,37 +733,39 @@ public final class RgbLibSwiftHelper: NSObject {
     var seen = Set<String>()
     for item in items {
       let invoice = try RGBLib.Invoice(invoiceString: item.invoice).invoiceData()
-      guard invoice.network == (try rgbNetworkFromName(s.profile["network"] as! String)) else { throw rgbInvalid("Invoice network does not match wallet") }
-      guard seen.insert(invoice.recipientId).inserted else { throw rgbInvalid("Duplicate recipient") }
-      if let supplied = item.assetId, let embedded = invoice.assetId, supplied != embedded { throw rgbInvalid("Asset override does not match invoice") }
-      guard let asset = invoice.assetId ?? item.assetId else { throw rgbInvalid("Asset ID is required") }
+      guard invoice.network == (try rgbNetworkFromName(s.profile["network"] as! String)) else { throw rgbBadParam("Invoice network does not match wallet") }
+      guard seen.insert(invoice.recipientId).inserted else { throw rgbBadParam("Duplicate recipient") }
+      if let supplied = item.assetId, let embedded = invoice.assetId, supplied != embedded { throw rgbBadParam("Asset override does not match invoice") }
+      guard let asset = invoice.assetId ?? item.assetId else { throw rgbBadParam("Asset ID is required") }
       let amount = item.amount
       let assignment: RGBLib.Assignment
       switch invoice.assignment {
       case .any:
         // rgb-lib makes a blank invoice `Any`; a UDA moves its one token (as rgb-sdk-web).
         if try schemaOf(s.wallet!, invoice, asset) == .uda {
-          if let amount, amount != 1 { throw rgbInvalid("A UDA is sent whole: amount must be 1 or absent") }
+          if let amount, amount != 1 { throw rgbBadParam("A UDA is sent whole: amount must be 1 or absent") }
           assignment = .nonFungible
         } else {
-          guard let amount, amount > 0 else { throw rgbInvalid("Amount is required") }
+          guard let amount, amount > 0 else { throw rgbBadParam("Amount is required") }
           assignment = .fungible(amount: amount)
         }
       case .fungible(let n):
-        if let amount, amount != n { throw rgbInvalid("Amount override does not match invoice") }
+        if let amount, amount != n { throw rgbBadParam("Amount override does not match invoice") }
         assignment = invoice.assignment
       default:
-        guard amount == nil else { throw rgbInvalid("Amount override is incompatible with invoice") }
+        guard amount == nil else { throw rgbBadParam("Amount override is incompatible with invoice") }
         assignment = invoice.assignment
       }
       if let timestamp = invoice.expirationTimestamp {
-        guard timestamp > now + 600 else { throw rgbInvalid("Invoice expires too soon") }
+        // rgb-lib needs the send to expire 300 s from now at the earliest, and
+        // 600 s before the invoice; the JS engine checks a given expiry.
+        if expiry == nil && timestamp < now + 900 { throw rgbBadParam("Invoice expires too soon") }
         earliest = min(earliest ?? .max, timestamp - 600)
       }
       let witness = item.witnessAmountSat.map { RGBLib.WitnessData(amountSat: $0, blinding: item.witnessBlinding) }
       recipients[asset, default: []].append(RGBLib.Recipient(recipientId: invoice.recipientId, witnessData: witness, assignment: assignment, transportEndpoints: invoice.transportEndpoints, publicKey: invoice.publicKey, encryption: invoice.encryption, expirationTimestamp: invoice.expirationTimestamp))
     }
-    if let expiry, expiry <= now { throw rgbInvalid("expirationTimestamp is in the past") }
+    if let expiry, expiry <= now { throw rgbBadParam("expirationTimestamp is in the past") }
     return (recipients, expiry ?? earliest ?? now + 3600)
   }
   private static func send(_ s: RgbLibSession, _ p: RgbParams, _ items: [SendItem], _ expiry: UInt64?) throws -> Any {
@@ -713,13 +774,18 @@ public final class RgbLibSwiftHelper: NSObject {
   }
   private static func sendBegin(_ s: RgbLibSession, _ p: RgbParams, _ items: [SendItem], _ expiry: UInt64?) throws -> Any {
     let request = try sendRequest(s, items, expiry)
-    return try s.wallet!.sendBegin(online: s.requireOnline(), recipientMap: request.recipients, donation: p.bool("donation"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), expirationTimestamp: request.expiry, senderTransportEndpoint: p.string("senderTransportEndpoint"), dryRun: false).psbt
+    // Not a dry run: it reserves the inputs and has a batch transfer.
+    let begun = try s.wallet!.sendBegin(online: s.requireOnline(), recipientMap: request.recipients, donation: p.bool("donation"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), expirationTimestamp: request.expiry, senderTransportEndpoint: p.string("senderTransportEndpoint"), dryRun: false)
+    guard let idx = begun.batchTransferIdx else { throw RgbBridgeFailure(code: "INVALID_NATIVE_RESPONSE", message: "sendBegin returned no batch transfer") }
+    return ["psbt": begun.psbt, "batchTransferIdx": NSNumber(value: idx)]
   }
   /// A refresh filter from the statuses of the incoming and outgoing transfers.
   private static func refreshFilter(_ p: RgbParams) throws -> [RGBLib.RefreshFilter] {
     func status(_ name: String) throws -> RGBLib.RefreshTransferStatus {
       switch name {
       case "WaitingCounterparty": return .waitingCounterparty
+      case "WaitingSafeHeight": return .waitingSafeHeight
+      case "WaitingBroadcast": return .waitingBroadcast
       case "WaitingConfirmations": return .waitingConfirmations
       default: throw rgbInvalid("Unknown refresh status")
       }
@@ -758,7 +824,10 @@ public final class RgbLibSwiftHelper: NSObject {
   }
   private static func run(_ operation: String, _ s: RgbLibSession, _ w: RGBLib.Wallet, _ p: RgbParams) throws -> Any {
     switch operation {
-    case "getWalletIdentity": return ["id": s.profile["id"]!, "network": s.profile["network"]!, "masterFingerprint": s.profile["masterFingerprint"]!]
+    case "getWalletIdentity":
+      let data = w.getWalletData()
+      return ["id": s.profile["id"]!, "network": s.profile["network"]!, "masterFingerprint": s.profile["masterFingerprint"]!,
+              "reuseAddresses": data.addressReuseVanilla, "reuseColoredAddresses": data.addressReuseColoredAuto]
     case "goOnline":
       let indexer = try indexerConfig(p)
       let ids = try p.strings("evmChainIds"), urls = try p.strings("evmRpcUrls")

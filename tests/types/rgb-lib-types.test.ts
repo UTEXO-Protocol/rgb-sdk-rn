@@ -11,6 +11,9 @@ import {
   type WalletProtocol,
   type WalletRestoreResponse,
   type WalletTransfer,
+  type WalletBackendErrorCode,
+  type WalletSettingMismatchError,
+  findWalletSettingMismatch,
 } from '../../src';
 import type {
   BurnApi,
@@ -102,14 +105,24 @@ export async function contractV2(wallet: RgbLibRn, address: string) {
     recipients: [{ invoice: 'rgb:a' }, { invoice: 'rgb:b', amount: 5n }],
     expirationTimestamp: 2_000_000_000,
   });
-  await wallet.beginEnd.onchainSendBatchBegin({
-    recipients: [{ invoice: 'rgb:a', assetId: 'rgb:asset', amount: '7' }],
-  });
+  // A begin says which transfer it began, to fail it if it is abandoned.
+  const begun: { psbt: string; batchTransferIdx: number } =
+    await wallet.beginEnd.onchainSendBatchBegin({
+      recipients: [{ invoice: 'rgb:a', assetId: 'rgb:asset', amount: '7' }],
+    });
+  const single: { psbt: string; batchTransferIdx: number } =
+    await wallet.beginEnd.onchainSendBegin({ invoice: 'rgb:a', amount: 1 });
+  await wallet.failTransfers({ batchTransferIdx: begun.batchTransferIdx });
   await wallet.refresh({
     assetId: 'rgb:asset',
-    filter: [{ status: 'WaitingCounterparty', incoming: true }],
+    filter: [
+      { status: 'WaitingCounterparty', incoming: true },
+      { status: 'WaitingSafeHeight', incoming: false },
+      { status: 'WaitingBroadcast', incoming: false },
+      { status: 'WaitingConfirmations', incoming: true },
+    ],
   });
-  // @ts-expect-error rgb-lib refreshes by these two statuses only.
+  // @ts-expect-error rgb-lib refreshes by its four waiting statuses only.
   await wallet.refresh({ filter: [{ status: 'Settled', incoming: true }] });
   await wallet.blindReceive({
     expirationTimestamp: 2_000_000_000,
@@ -130,7 +143,22 @@ export async function contractV2(wallet: RgbLibRn, address: string) {
   void wallet.drainWalletTo;
   // @ts-expect-error deleteFailedTransfers was a duplicate of deleteTransfers.
   void wallet.deleteFailedTransfers;
-  return [balance, sats, supply, moved, txid];
+  return [balance, sats, supply, moved, txid, single];
+}
+
+// Omitted reuse flags take the wallet's own values; a mismatch is a typed error.
+export function walletSettingMismatch(error: unknown) {
+  const mismatch: WalletSettingMismatchError | undefined =
+    findWalletSettingMismatch(error);
+  const code: 'WALLET_SETTING_MISMATCH' | undefined = mismatch?.code;
+  const setting: string | undefined = mismatch?.setting;
+  const known: WalletBackendErrorCode = 'WALLET_SETTING_MISMATCH';
+  const params: RgbLibRnParams = {
+    network: 'regtest',
+    storageDirPath: '/w',
+    reuseColoredAddresses: true,
+  };
+  return [code, setting, known, params];
 }
 
 // The pre-beta.10 restore shape is the public one again.

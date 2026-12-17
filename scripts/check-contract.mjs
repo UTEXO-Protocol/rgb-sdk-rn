@@ -119,6 +119,8 @@ const fakeNative = () => {
       id: 'identity',
       network: 'regtest',
       masterFingerprint: 'abcdef12',
+      reuseAddresses: false,
+      reuseColoredAddresses: false,
     }),
     goOnline: async () => undefined,
     closeWallet: async () => undefined,
@@ -148,6 +150,29 @@ const fakeNative = () => {
       colored: { settled: '0', future: '0', spendable: '0' },
     }),
     refresh: async () => [],
+    // core's batch call check pays this invoice (amount 5) with amount 6:
+    // the engine must refuse it from the decoded invoice, offline.
+    receive: async () => ({
+      invoice: 'rgb:invoice-5',
+      recipientId: 'recipient-5',
+      expirationTimestamp: String(Math.floor(Date.now() / 1000) + 86400),
+      batchTransferIdx: 1,
+      publicKey: 'key',
+      address: null,
+    }),
+    decodeInvoice: async (_handle, invoice) => ({
+      recipientId: `recipient-of-${invoice}`,
+      assetSchema: 'Nia',
+      assetId: 'rgb:nia',
+      assignment: { type: 'Fungible', amount: '5' },
+      assignmentName: null,
+      network: 'regtest',
+      expirationTimestamp: String(Math.floor(Date.now() / 1000) + 86400),
+      transportEndpoints: ['rpc://localhost:3001/json-rpc'],
+      publicKey: null,
+      encryption: 'Required',
+      unknownQueryParams: [],
+    }),
   };
   const native = new Proxy(allowed, {
     get(target, key) {

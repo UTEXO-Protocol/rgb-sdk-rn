@@ -80,3 +80,27 @@ export function validateAssetSchemas(
       );
   return [...list];
 }
+
+/**
+ * A per-call integer argument. Out of range rejects with `INVALID_PARAMS`
+ * (core `ValidationError`); `integer()` from the config module is for
+ * constructor options (`INVALID_CONFIG`).
+ */
+export function param(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number
+): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  )
+    throw new ValidationError(
+      `${field} must be an integer between ${min} and ${max}`,
+      field
+    );
+  return value;
+}

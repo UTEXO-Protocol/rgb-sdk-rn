@@ -11,6 +11,7 @@ import type {
   IOnchainTransfers,
   IWalletLifecycle,
   OnchainSendBatchRequestModel,
+  OnchainSendBeginResult,
   OnchainSendRequestModel,
   Outpoint,
   Network,
@@ -191,7 +192,7 @@ export interface RgbLibRnBeginEndFlows
   /** With `outOfBand: true`, pays an invoice without transport endpoint. */
   onchainSendBegin(
     params: OnchainSendRequestModel & RgbLibRnSendOptions
-  ): Promise<string>;
+  ): Promise<OnchainSendBeginResult>;
   /** Prepares a burn and reserves its inputs; nothing is signed or sent. */
   burnBegin(params: BurnParams): Promise<BurnBeginResult>;
   /** Broadcasts a burn signed after `burnBegin`. */

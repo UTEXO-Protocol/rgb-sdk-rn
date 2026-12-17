@@ -28,11 +28,11 @@ import { decodeNativeBase64, encodeBase64 } from './base64';
 import {
   evmRpcUrl,
   invalidConfig,
-  integer,
   proxyHttpUrl,
   resolveIndexer,
 } from './config';
 import type { RgbLibRnIndexer } from './config';
+import { param } from '../operations/validation';
 import { guardNative, nativeRejectionCode, toPublicError } from './errors';
 import * as map from './mappers';
 import { assertRuntime, getRgbLibBinding } from './native';
@@ -725,7 +725,7 @@ export async function validateConsignmentWith(
       minConfirmations:
         p.minConfirmations === undefined
           ? null
-          : integer(p.minConfirmations, 'minConfirmations', 0, 255),
+          : param(p.minConfirmations, 'minConfirmations', 0, 255),
       txid: txid?.toLowerCase() ?? null,
       expectedAssetId: optionalString(p.expectedAssetId, 'expectedAssetId'),
       inspect:

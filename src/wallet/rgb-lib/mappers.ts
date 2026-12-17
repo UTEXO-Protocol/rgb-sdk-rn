@@ -20,6 +20,7 @@ import type {
   NativeInvoice,
   NativeBurnBegin,
   NativeOperation,
+  NativeSendBegin,
   NativePendingVanillaTx,
   NativePsbtInspection,
   NativeReceive,
@@ -431,6 +432,23 @@ export function refreshFailure(value: { name: string; message: string }) {
     );
   }
   return { name: value.name, message: value.message };
+}
+/** core `OnchainSendBeginResult`: the unsigned PSBT and the transfer it began. */
+export function sendBegin(value: NativeSendBegin) {
+  if (
+    typeof value?.psbt !== 'string' ||
+    value.psbt.length === 0 ||
+    !Number.isSafeInteger(value.batchTransferIdx) ||
+    value.batchTransferIdx < 1
+  ) {
+    throw new WalletBackendError(
+      'INVALID_NATIVE_RESPONSE',
+      'Invalid send begin result',
+      undefined,
+      'RGB_L1'
+    );
+  }
+  return { psbt: value.psbt, batchTransferIdx: value.batchTransferIdx };
 }
 /** Public result of a broadcast operation; the native entropy stays internal. */
 export function operation(value: NativeOperation) {

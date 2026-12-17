@@ -36,7 +36,10 @@ import {
   RGB_LIB_BRIDGE_VERSION,
   resolveVss,
 } from '../lib/module/wallet/rgb-lib/config.js';
-import { deriveVssSigningKeyFromMnemonic } from '@utexo/rgb-sdk-core';
+import {
+  deriveVssSigningKeyFromMnemonic,
+  findWalletSettingMismatch,
+} from '@utexo/rgb-sdk-core';
 import { createHmac, pbkdf2Sync } from 'node:crypto';
 import { HDKey } from '@scure/bip32';
 
@@ -816,6 +819,8 @@ function nativeWallet() {
         id: 'identity',
         network: 'regtest',
         masterFingerprint: FINGERPRINT,
+        reuseAddresses: false,
+        reuseColoredAddresses: false,
       };
     },
     async goOnline() {
@@ -1022,10 +1027,12 @@ test('a restored wallet that does not open keeps the previous wallet: INVALID_BA
         code: 'RESTORE_ROLLED_BACK',
       })
     );
-    await assert.rejects(
-      wallet.restoreFromVss({ overwrite: true }),
-      code('INVALID_BACKUP')
-    );
+    await assert.rejects(wallet.restoreFromVss({ overwrite: true }), (e) => {
+      code('INVALID_BACKUP')(e);
+      // The rollback stays in the cause chain (review R3).
+      assert.equal(e.cause.cause.code, 'RESTORE_ROLLED_BACK');
+      return true;
+    });
     assert.deepEqual(
       native.calls.slice(-4).map((c) => c[0]),
       ['close', 'restoreBackupBytes', 'open', 'open']
@@ -1035,6 +1042,50 @@ test('a restored wallet that does not open keeps the previous wallet: INVALID_BA
     assert.equal(native.vssState, before);
     assert.equal((await wallet.getVssBackupInfo()).serverVersion, 2);
     await assert.rejects(wallet.backupToVss(), code('VSS_VERSION_CONFLICT'));
+  });
+});
+
+test('a restore whose wallet has other reuse settings is WALLET_SETTING_MISMATCH and keeps the previous wallet', async () => {
+  const server = engineServer();
+  const { wallet, native } = setup({ server });
+  await withServer(server, async () => {
+    await wallet.init();
+    native.state = 'backed up';
+    await wallet.backupToVss();
+    const before = native.vssState;
+    // Native: the restored wallet refused the given flag, so it rolled back
+    // and sent why (the rgb-lib error) with the rollback.
+    native.openErrors.push(
+      Object.assign(
+        new Error(
+          JSON.stringify({
+            message:
+              'The restored wallet does not open; the previous wallet was put back',
+            cause: {
+              code: 'RGB_LIB_WalletSettingMismatch',
+              message: JSON.stringify({
+                setting: 'address_reuse_colored_auto',
+                expected: 'true',
+                provided: 'false',
+              }),
+            },
+          })
+        ),
+        { code: 'RESTORE_ROLLED_BACK' }
+      )
+    );
+    const error = await wallet
+      .restoreFromVss({ overwrite: true })
+      .catch((e) => e);
+    assert.equal(error.code, 'WALLET_SETTING_MISMATCH');
+    assert.equal(error.operation, 'restoreFromVss');
+    assert.equal(error.setting, 'reuseColoredAddresses');
+    assert.equal(error.expected, 'true');
+    assert.equal(error.provided, 'false');
+    assert.match(error.message, /previous wallet was kept/);
+    assert.equal(findWalletSettingMismatch(error), error);
+    // The previous wallet is open again, with its own VSS state.
+    assert.equal(native.vssState, before);
   });
 });
 

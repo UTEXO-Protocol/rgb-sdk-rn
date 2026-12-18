@@ -788,8 +788,13 @@ function receiveExpiration(value: unknown): number {
   return value;
 }
 
-/** A transfer that left `Initiated` for good: its TX is out. */
+/**
+ * A transfer that left `Initiated` for good: its end ran. Since rgb-lib
+ * 0.3.0-beta.9 a send waiting for its counterparty is not ended again either
+ * (`CannotEndTransfer`): its end succeeded, so that is its result too.
+ */
 const SUBMITTED: ReadonlySet<string> = new Set([
+  'WaitingCounterparty',
   'WaitingBroadcast',
   'WaitingConfirmations',
   'Settled',

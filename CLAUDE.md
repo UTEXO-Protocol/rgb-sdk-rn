@@ -95,7 +95,7 @@ The package allowlist includes production source/build output and only the bindi
 - `strict: true`, `import type` for type-only imports, no `any` in status/amount code paths.
 - Errors extend base classes from `@utexo/rgb-sdk-core`; call `Object.setPrototypeOf(this, new.target.prototype)` in constructors.
 - All native calls go through the backend's `SerialExecutor` and its guarded native transport. Never call native methods directly from `RgbLibRn`.
-- The native layer returns `null` for missing values; the TypeScript surface uses `undefined`. Mappers convert explicitly.
+- The native layer returns `null` for missing values; the TypeScript surface uses `undefined`. Mappers convert explicitly. The exception is a field core's contract types as `null`, such as the IFA/BFA `ticker` (`string | null`, rgb-lib 0.3.0-beta.9): keep `null`, and read a missing field as `null` too, since the iOS bridge may drop it.
 - No wire types (DTOs) leak into the public surface.
 
 **Adding a native method:** add it to `src/native/NativeRgbLib.ts`, run `npm run codegen:rgb-lib`, implement it in `RgbLibDispatcher` on both platforms, wrap it in the backend (through the serial executor), and expose it on `RgbLibRn`. If it belongs to the shared contract or an extension, change `@utexo/rgb-sdk-core` first and keep `scripts/check-contract.mjs` passing.
@@ -120,6 +120,7 @@ The package allowlist includes production source/build output and only the bindi
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
 
 Rules:
+
 - For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.

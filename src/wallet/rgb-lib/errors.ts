@@ -35,7 +35,8 @@ function libraryCode(variant: string): WalletBackendErrorCode {
   // must begin a new one, so it needs its own code (as rgb-sdk-web).
   if (variant === 'SendCancelled') return 'SEND_CANCELLED';
   // A recipient ID given twice (send, and inflate since rgb-lib 0.3.0-beta.9).
-  if (variant === 'RecipientIDDuplicated') return 'INVALID_PARAMS';
+  // UniFFI names rgb-lib's `RecipientIDDuplicated` `RecipientIdDuplicated`.
+  if (variant === 'RecipientIdDuplicated') return 'INVALID_PARAMS';
   if (variant.startsWith('Invalid')) return 'INVALID_PARAMS';
   if (variant.startsWith('Insufficient')) return 'INSUFFICIENT_FUNDS';
   return 'NATIVE_ERROR';

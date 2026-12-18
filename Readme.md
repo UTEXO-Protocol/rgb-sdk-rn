@@ -407,11 +407,18 @@ try {
 | `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field                     |
 | `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                                                   |
 | `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet                           |
-| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error                                |
+| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause.code` is `RGB_LIB_<Variant>` (below)                    |
+| `SEND_CANCELLED`                           | The send can never complete; begin a new one                                              |
 | `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                                              |
 | `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS                        |
 | `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed                           |
 | `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged                           |
+
+For `NATIVE_ERROR`, `cause.code` names the rgb-lib error as the native bindings spell it, for example:
+
+- `RGB_LIB_UnknownTransfer`: the end step's PSBT is of no operation this wallet began, or its failed batch was deleted. Nothing was broadcast.
+- `RGB_LIB_CannotEndTransfer`: the transfer is no longer waiting for its end step, for example a send failed with `failTransfers()`. A repeated end of a send that already succeeded returns its result instead.
+- `RGB_LIB_UnknownRgbSchema`: a consignment or fascia of an asset schema this rgb-lib does not know, such as an IFA or BFA of rgb-lib 0.3.0-beta.8 or earlier (see the CHANGELOG). During `refresh()` such an incoming transfer stays pending instead.
 
 Prefer `isEngineError` to `instanceof`: it also works when the app bundles two copies of the SDK.
 

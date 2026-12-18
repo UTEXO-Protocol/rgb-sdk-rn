@@ -3685,7 +3685,12 @@ test('burnEnd keeps the native entropy internal', async () => {
   await wallet.dispose();
 });
 
-for (const status of ['WaitingBroadcast', 'WaitingConfirmations', 'Settled']) {
+for (const status of [
+  'WaitingCounterparty',
+  'WaitingBroadcast',
+  'WaitingConfirmations',
+  'Settled',
+]) {
   test(`a repeated end resolves when history shows the same burn as ${status}`, async () => {
     const { wallet } = await beginEndWallet({
       async burnEnd() {
@@ -5734,7 +5739,8 @@ test('beta.9: rgb-lib errors of dry runs, ends and IFA/BFA map to stable codes',
     toBackendError(Object.assign(new Error(code), { code }), 'op');
   for (const [variant, expected] of [
     ['InvalidTicker', 'INVALID_PARAMS'],
-    ['RecipientIDDuplicated', 'INVALID_PARAMS'],
+    // The bridges report UniFFI's names: the Kotlin class, the Swift case.
+    ['RecipientIdDuplicated', 'INVALID_PARAMS'],
     ['UnknownTransfer', 'NATIVE_ERROR'],
     ['CannotEndTransfer', 'NATIVE_ERROR'],
     ['UnknownRgbSchema', 'NATIVE_ERROR'],
@@ -5774,6 +5780,68 @@ test('beta.9: native bridges pass an optional IFA/BFA ticker and a nullable fee'
   );
   // Every begin reserves: no dry run reaches native (its end would reject
   // with UnknownTransfer since rgb-lib 0.3.0-beta.9).
+  const begins = [
+    'sendBegin',
+    'createUtxosBegin',
+    'sendBtcBegin',
+    'inflateBegin',
+    'burnBegin',
+    'drainToBegin',
+    'linkBegin',
+  ];
   assert.doesNotMatch(swift, /dryRun: true/);
-  assert.doesNotMatch(kotlin, /Begin\([^\n]*,true\)/);
+  for (const begin of begins) {
+    // Swift names the argument; Kotlin passes it last, positionally.
+    assert.match(
+      swift,
+      new RegExp(`\\.${begin}\\([^\\n]*dryRun: false\\)`),
+      begin
+    );
+    const calls = kotlin.match(
+      new RegExp(`\\.${begin}\\(online\\(s\\)[^\\n]*`, 'g')
+    );
+    assert.ok(calls?.length, begin);
+    for (const call of calls) assert.match(call, /,false\)/, begin);
+  }
+  assert.equal(swift.match(/dryRun: /g).length, begins.length);
+});
+test('beta.9: a send ended again while it waits for its counterparty returns its result', async () => {
+  // rgb-lib 0.3.0-beta.9 ends a send only while it is Initiated: a retry
+  // after a lost response gets CannotEndTransfer for a send it already ended.
+  const { wallet } = await beginEndWallet({
+    async sendEnd() {
+      throw cannotEnd();
+    },
+    async listTransfers() {
+      return [
+        nativeTransfer({
+          kind: 'Send',
+          status: 'WaitingCounterparty',
+          batchTransferIdx: 5,
+        }),
+      ];
+    },
+  });
+  assert.deepEqual(
+    await wallet.beginEnd.onchainSendEnd({ signedPsbt: BUILT.psbt }),
+    { txid: BUILT.txid, batchTransferIdx: 5 }
+  );
+  await wallet.dispose();
+});
+test('beta.9: the UniFFI error names the bridges report exist in the installed iOS bindings', (t) => {
+  const file = new URL(
+    '../ios/RgbLibBindings/RGBLib.xcframework/ios-arm64_x86_64-simulator/RGBLib.framework/Modules/RGBLib.swiftmodule/x86_64-apple-ios-simulator.swiftinterface',
+    import.meta.url
+  );
+  // The bindings are installed by `npm run bindings:rgb-lib` (macOS only).
+  if (!fs.existsSync(file)) return t.skip('iOS bindings not installed');
+  const swift = fs.readFileSync(file, 'utf8');
+  for (const variant of [
+    'RecipientIdDuplicated',
+    'InvalidTicker',
+    'UnknownTransfer',
+    'CannotEndTransfer',
+    'UnknownRgbSchema',
+  ])
+    assert.match(swift, new RegExp(`\\bcase ${variant}\\b`), variant);
 });

@@ -6,13 +6,12 @@
 
 - Requires `@utexo/rgb-sdk-core@1.0.0-beta.14` and native bridge v13. Run `npm run bindings:rgb-lib`, run `pod install` in `ios/`, then rebuild the app.
 - Android (`org.rgbtools:rgb-lib-android`) and iOS (rgb-lib-swift) now use upstream rgb-lib 0.3.0-beta.9. **Back up before upgrading.**
-- **IFA and BFA assets do not carry over.** rgb-lib 0.3.0-beta.9 gives IFA and BFA new schema IDs, and there is no migration: IFA and BFA assets issued or received with an earlier version are no longer recognized, and loading or refreshing them rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownRgbSchema`). Before upgrading, send them to a wallet that stays on 1.0.0-beta.46 or earlier, and complete or fail their pending transfers. NIA, CFA and UDA assets are not affected.
+- **IFA and BFA assets do not carry over.** rgb-lib 0.3.0-beta.9 gives IFA and BFA new schema IDs, and there is no migration. IFA and BFA assets issued or received with an earlier version still list with their balances, but a wallet on this version refuses an IFA or BFA consignment of the old schema, and a wallet on an earlier version refuses one of the new schema (rgb-lib `UnknownRgbSchema`): `refresh()` does not reject, but the incoming transfer never completes and stays pending until it expires or is failed. IFA and BFA therefore cannot move between wallets on 1.0.0-beta.46 or earlier and wallets on this version, in either direction. Spending pre-upgrade IFA or BFA from an upgraded wallet is not verified. Before upgrading, send IFA and BFA to a wallet that stays on 1.0.0-beta.46 or earlier, and complete or fail their pending transfers. NIA, CFA and UDA assets are not affected.
 
 ### Breaking
 
 - `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it. `getAssetMetadata()` omits it in that case.
-- `rgbLib.inspectPsbt()` omits `feeSat` when the outputs exceed the inputs.
-- `RecipientIDDuplicated` (a recipient ID given twice, in a send or, now, an inflation) rejects with `INVALID_PARAMS` instead of `NATIVE_ERROR`.
+- `inspectPsbt()` omits `feeSat` when the outputs exceed the inputs (it was `0`). PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
 
 ### Added
 
@@ -20,7 +19,9 @@
 
 ### Changed
 
-- An end step whose begin is unknown to the wallet, or whose transfer was failed with `failTransfers()`, rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownTransfer`) and broadcasts nothing. `onchainSendEnd()` ends only a send that is still waiting for its end step; a repeated end of a submitted send still returns its result. The begin steps of this SDK already reserve their inputs (none is a dry run), so their flows do not change.
+- End steps follow rgb-lib 0.3.0-beta.9. An end whose PSBT is of no operation the wallet began, or whose failed batch was deleted, rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownTransfer`) and broadcasts nothing. `onchainSendEnd()` ends only a send still waiting for its end step: for a send failed with `failTransfers()` it rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_CannotEndTransfer`). Repeating `onchainSendEnd()` after a lost response still returns the send's result, also while it waits for the counterparty. The begin steps of this SDK already reserve their inputs (none is a dry run), so their flows do not change.
+- rgb-lib's `RecipientIDDuplicated`, which the SDK's own duplicate check normally reports first, maps to `INVALID_PARAMS` (`cause.code` is `RGB_LIB_RecipientIdDuplicated`) instead of `NATIVE_ERROR`.
+- A BTC begin (`sendBtcBegin()`, `createUtxosBegin()`, `drainToBegin()`) succeeds when another pending operation already reserved some of its inputs; only a drain selects such inputs, and they keep the earlier reservation.
 - rgb-lib 0.3.0-beta.9 fixes: a released transaction is checked against the sender key of the consignment and accepted only for the transfer's own txid; a send cancelled when it was ended can be failed after its recipients ACKed, and `refresh()` never broadcasts it; recipient amounts over u64 reject instead of crashing; backups with short reads encrypt and decrypt correctly.
 
 ## 1.0.0-beta.46 (2026-12-18)

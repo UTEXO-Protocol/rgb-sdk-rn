@@ -139,7 +139,8 @@ const records = {
     outputs: 'records',
     totalInputSat: 'decimal',
     totalOutputSat: 'decimal',
-    feeSat: 'decimal',
+    // rgb-lib 0.3.0-beta.9: none when the outputs exceed the inputs.
+    feeSat: 'decimal?',
     signatureCount: 'number',
     sizeVbytes: 'decimal',
   },
@@ -235,15 +236,16 @@ for (const [name, fields] of Object.entries({
   AssetNia: { ticker: 'string', issuedSupply: 'decimal' },
   AssetCfa: { issuedSupply: 'decimal' },
   AssetUda: { ticker: 'string', token: 'record?' },
+  // rgb-lib 0.3.0-beta.9: IFA and BFA may be issued without a ticker.
   AssetIfa: {
-    ticker: 'string',
+    ticker: 'string?',
     initialSupply: 'decimal',
     maxSupply: 'decimal',
     knownCirculatingSupply: 'decimal',
     rejectListUrl: 'string?',
   },
   AssetBfa: {
-    ticker: 'string',
+    ticker: 'string?',
     knownCirculatingSupply: 'decimal',
     rejectListUrl: 'string?',
   },

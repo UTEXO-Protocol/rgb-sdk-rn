@@ -10,16 +10,16 @@ import { WalletBackendError } from '../wallet-errors';
  * is built from. The installer writes them into the framework; the bridge
  * reports them.
  */
-export const RGB_LIB_VERSION = '0.3.0-beta.8';
-export const RGB_LIB_REVISION = '5006b038f5b3872c3cc21ce18b873bec99d85abc';
+export const RGB_LIB_VERSION = '0.3.0-beta.9';
+export const RGB_LIB_REVISION = 'be7ce810fa56f4390b49dde83f7a6481821538e8';
 /**
  * The Android pin (`android` in the manifest): upstream rgb-lib-kotlin and
  * the rgb-lib commit it is built from. The bridge reports it from BuildConfig.
  */
-export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.8.1';
+export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.9';
 export const RGB_LIB_ANDROID_REVISION =
-  '5006b038f5b3872c3cc21ce18b873bec99d85abc';
-export const RGB_LIB_BRIDGE_VERSION = 12;
+  'be7ce810fa56f4390b49dde83f7a6481821538e8';
+export const RGB_LIB_BRIDGE_VERSION = 14;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {

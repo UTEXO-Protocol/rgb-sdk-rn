@@ -2,50 +2,36 @@
 
 ## 1.0.0-beta.46 (unreleased)
 
-Needs `@utexo/rgb-sdk-core` 1.0.0-beta.13 (engine contract v2).
+### Upgrade
 
-**changed**
+- Requires `@utexo/rgb-sdk-core@1.0.0-beta.13` (engine contract v2) and native bridge v12. Run `npm run bindings:rgb-lib`, run `pod install` in `ios/`, then rebuild the app.
+- Android and iOS now use upstream rgb-lib 0.3.0-beta.8. **Back up before upgrading.** The first open migrates the wallet, which may prevent reopening it with an older SDK.
 
-- Native rgb-lib is upstream rgb-lib 0.3.0-beta.8 (rgb-lib `5006b038`) on both platforms: Android uses rgb-lib-kotlin 0.3.0-beta.8.1 (`org.rgbtools:rgb-lib-android`; 0.3.0-beta.8 could not open any wallet on Android, `try_lock() not supported`), iOS rgb-lib-swift 0.3.0-beta.8 (it was the UTEXO build `0.3.0-beta.7-upstream-dev-bfa.8-bfa`). The iOS installer downloads the release's `rgb_libFFI.xcframework` and the `RgbLib.swift` of its commit, each checked against its SHA-256 in the manifest. Wallets are migrated when they first open and may not open with an older SDK afterwards. The native bridge version is now 12 (it was 11): run `npm run bindings:rgb-lib` and `pod install`, and rebuild the app.
-- The default `mainnet` indexer is `ssl://electrum.iriswallet.com:50003` (was `ssl://electrs-01.utexo.com:50002`, which accepted no connections).
-- **Breaking:** the engine implements core's engine contract v2 (`contractVersion` is `'2'`); it needs `@utexo/rgb-sdk-core` with contract v2.
-- **Breaking:** RGB amounts are `bigint` in every result (`getAssetBalance`, `listAssets`, transfers, assignments, received mints, asset metadata supplies). Transfer `amountBaseUnits` is removed: `amount` is the exact `bigint`. RGB amount inputs take core's `AmountInput` (`number`, `bigint` or a decimal string) up to u64::MAX; an invalid one rejects with `INVALID_AMOUNT` (core's `InvalidAmountError`, naming the field) before any native call. `AMOUNT_OVERFLOW` no longer applies to RGB amounts. Sat amounts (`getBtcBalance`, `SatBalance`) stay `number`.
-- **Breaking:** `reuseAddresses` is rgb-lib's `addressReuseVanilla`: with it, `getAddress()` returns one address, and `rotateVanillaAddress()` rejects with `UNSUPPORTED_CAPABILITY`. The SDK's own cached address is gone. New `reuseColoredAddresses` is rgb-lib's `addressReuseColoredAuto`. rgb-lib records both when it creates the wallet (a new wallet gets `false` for an omitted one) and never changes them.
-  - Omitted, each opens the wallet with the value it was created with, also after a file or VSS restore. Wallets created by earlier versions have both off.
-  - Given, it is strict: a wallet created with another value rejects on open with `WALLET_SETTING_MISMATCH` (core's `WalletSettingMismatchError`: `setting` is the option name, `reuseAddresses` or `reuseColoredAddresses`, with the wallet's `expected` value and the `provided` one, as `'true'`/`'false'`). rgb-lib refuses before it changes anything, so the wallet opens again without the option.
-  - `restoreFromVss()` of a backup whose wallet has other values than the ones given rejects with `WALLET_SETTING_MISMATCH` and keeps the previous wallet; any other restored wallet that does not open is `INVALID_BACKUP` with the native error as its cause.
-  - Migration: an app that passed `reuseAddresses: true` for wallets created by an earlier version (which have it off) gets `WALLET_SETTING_MISMATCH`: stop passing it, or omit both options to open every wallet with its own values.
-- **Breaking:** `drainTo(params)` is core's v2 drain: rgb-lib's `drainTo`, which spends every UTXO, colored ones included, and so destroys the wallet's RGB assets. It requires `destroyAssets: true` (a missing flag rejects with `INVALID_PARAMS` before any native call). `beginEnd.drainToBegin` and `beginEnd.drainToEnd` are the two-step form.
-- `refresh(options)` takes core's `RefreshOptions`: `assetId` refreshes one asset, `filter` limits it to transfers in the given direction and status (rgb-lib's four: `WaitingCounterparty`, `WaitingSafeHeight`, `WaitingBroadcast`, `WaitingConfirmations`). Every filter error names the field `filter`.
-- Receives (`blindReceive`, `witnessReceive`, `onchainReceive`) take `expirationTimestamp` (Unix seconds, in the future; it wins over `durationSeconds`) and `transportEndpoints` (exactly one, rgb-lib's limit; replaces the wallet's proxy for this invoice; not with `outOfBand`). An expiry rgb-lib would refuse (in the past, or more than 10 years ahead), an empty or longer endpoint list and other bad receive options reject with `INVALID_PARAMS` before any native call.
-- `issueAssetIfa` takes `linkRight`, `linkedFromContract` and `skipContractChecks`, passed to rgb-lib.
-- Sending a UDA on an invoice that names no assignment sends it as `NonFungible`; the amount must be 1 or absent.
-- `onchainSend` and `beginEnd.onchainSendBegin` read the invoice first and refuse one without a transport endpoint with `UNSUPPORTED_CAPABILITY` unless `outOfBand: true` is passed: rgb-lib 0.3.0-beta.8 would pay it out of band and keep the assets locked until `provideOutOfBandAck`. An invalid invoice now rejects with `INVALID_PARAMS` before anything is sent.
-- **Breaking:** `beginEnd.onchainSendBegin` and `beginEnd.onchainSendBatchBegin` return core's `OnchainSendBeginResult`, `{ psbt, batchTransferIdx }` (rgb-lib's `SendBeginResult`), instead of the PSBT string: pass `batchTransferIdx` to `failTransfers` when the user declines.
-- Sends (`onchainSend`, `onchainSendBatch` and their begin steps) check every recipient before connecting, with `INVALID_PARAMS` (as `RgbLibWeb`): the invoice's network, an amount the invoice does not take (another amount than a fungible invoice's, an amount on a non-fungible one, none on a blank one, other than 1 for a UDA), an invoice that expires within 15 minutes when no `expirationTimestamp` is given, and an `expirationTimestamp` rgb-lib would refuse (less than 5 minutes or more than 10 years ahead, or later than 10 minutes before an invoice expires, unless `donation`). They rejected with `INVALID_CONFIG` from native, after connecting. `onchainSend` takes `donation`.
-- Bad per-call parameters (integers such as `minConfirmations`, `quota`, `durationSeconds`, `batchTransferIdx`) reject with `INVALID_PARAMS`; they were `INVALID_CONFIG`, which now means wallet configuration only. The native bridge also reports bad parameters as `INVALID_PARAMS`.
-- `deleteTransfers({ batchTransferIdx })` accepts 0, as `RgbLibWeb`.
-- `getReceivedMint()` rejects with `NATIVE_ERROR` when several mints pay one recipient (an invoice with a `quota` above 1), as `RgbLibWeb` does.
-- VSS backups use secrets derived from the 64-byte BIP-39 seed of the mnemonic, with the domains of `wdk-wallet-rgb`: the signing key is `HMAC-SHA256("utexo-vss-signing-key-v1", seed)` and the backup password the hex of `HMAC-SHA256("utexo-vss-backup-password-v1", seed)`. The store id does not change. Backups made with the earlier phrase-derived key stay readable: `restoreFromVss()` restores one when there is no seed-key backup, and `getVssBackupInfo()` reports it with `legacyBackup: true`. An existing install that made the last old backup moves to the new key on its next `backupToVss()`; a wallet that did not upload or restore the old backup's current version gets `VSS_VERSION_CONFLICT` until it restores (or the user passes `replaceVersion`). An explicit `vss: { serverUrl, storeId, signingKey }` keeps its key and its phrase-derived password; such a backup does not restore from the mnemonic alone.
-- File backups (`exportBackup`, `exportBackupToFile`, `createBackup`) no longer hide a due VSS upload: they record it before rgb-lib clears its flag, and an upload clears it only if no such mark came while it ran.
-- `getVssBackupInfo()` also returns `knownVersion` (the server version this wallet last uploaded or restored) and `legacyBackup`, and `backupRequired` is also true when the server has no copy or holds another version than `knownVersion`. `getVssBackupInfo({ offline: true })` answers from the local state, without a server call. `lastBackupError` is kept on disk across restarts, until an upload succeeds.
-- `restoreFromVss()` keeps the wallet it replaced as `<storageDirPath>/<masterFingerprint>.vss-replaced-<time>` once the restored wallet opens, when that wallet had assets, transfers, UTXOs or transactions; it was deleted. The empty wallet of a new device is still deleted. The app deletes kept wallets when they are no longer needed; they do not block a file restore or a new wallet in that directory. `restoreBackupBytes` takes a `keepReplaced` flag, and the native bridge version is now 11 (it was 10): rebuild the app.
+### Breaking
 
-**added**
+- RGB amounts now return `bigint`. Replace `amountBaseUnits` with `amount`. Inputs accept safe integers, bigint or decimal strings. Bitcoin amounts remain numbers.
+- `onchainSendBegin()` and `onchainSendBatchBegin()` return `{ psbt, batchTransferIdx }`. Pass the index to `failTransfers()` if the user declines.
+- **`drainTo()` spends every UTXO and destroys all RGB assets.** It requires `destroyAssets: true`. Use `sendBtc()` to move BTC only.
+- `reuseAddresses` and `reuseColoredAddresses` default to `false` for new wallets. Omit both to keep existing settings on open or restore. Explicit conflicts raise `WALLET_SETTING_MISMATCH`.
 
-- `onchainSendBatch(request)` and `beginEnd.onchainSendBatchBegin(request)` (ended by `onchainSendEnd`): one transaction paying several invoices (core's `OnchainSendBatchRequestModel`). Every invoice needs a transport endpoint (`UNSUPPORTED_CAPABILITY`); duplicate recipients, an asset that does not match the invoice and the send checks above reject with `INVALID_PARAMS` before connecting.
-- Exports from core: `findWalletSettingMismatch`, `InvalidAmountError`, `InvalidParamsError` and the types `WalletSettingMismatchError`, `AddressReuseOptions`, `AmountInput`, `OnchainSendBeginResult`, `RefreshFilterStatus`. `WalletSettingMismatch` is the engine's error class (a `WalletBackendError` with `setting`, `expected`, `provided`).
-- `backupToVss({ replaceVersion })`: after a `VSS_VERSION_CONFLICT`, uploads over the server version from `getVssBackupInfo()`, when the user decides this wallet's state is the one to keep. A positive integer; the upload still conflicts if the server holds another version.
-- Types `RgbLibRnVssBackupInfo`, `RgbLibRnOfflineVssBackupInfo` and `RgbLibRnVssBackupOptions`.
-- rgb-lib 0.3.0-beta.8 receive options on `blindReceive`, `witnessReceive` and `onchainReceive`, with `RgbLibWeb`'s names and checks (type `RgbLibRnReceiveOptions`): `receiveAmountPolicy` (`Whatever`, the default and the earlier behaviour, `Exact` or `AtLeast`; the last two need an `amount`), `encryption` (`Required`, `Unsupported`, `Optional`; default rgb-lib's `Required`), `quota` (transfers the invoice takes, default 1) and, on a witness receive, `address` (reuse an earlier witness receive's address; this links the payments on-chain). A witness receive returns its `address`.
-- `exportContract(assetId)` returns `{ contract, media }` as bytes, and `importContract(contract, { media })` (bytes or base64) makes an asset known to another wallet without a consignment, as on `RgbLibWeb`. Types `RgbLibRnExportedContract`, `RgbLibRnImportContractOptions`.
-- Error code `SEND_CANCELLED`: `onchainSendEnd` of a send whose earlier end failed to post its consignment (the sender proxy revoked the signed TX, so it can never complete). The end releases the inputs `onchainSendBegin` reserved, or its message says to call `failTransfers`. Begin a new send. It was `NATIVE_ERROR`.
-- The rest of rgb-lib 0.3.0-beta.8 that `RgbLibWeb` has, with its names, checks and result shapes:
-  - Without a wallet, as static methods: `RgbLibRn.inspectConsignment(consignment, { bundleFilter })` (what a consignment holds, with no network), `RgbLibRn.validateConsignment(consignment, { network, indexer | indexerUrl, evmRpcUrls, minConfirmations, txid, expectedAssetId, inspect })` (a consignment that is not valid, not for `expectedAssetId` or without the `txid` witness resolves with `valid: false` and an `error` reason), `RgbLibRn.fillSpvProofs(consignment, { network, indexer | indexerUrl })` and `RgbLibRn.checkProxyUrl(proxyUrl)`. Consignments are bytes or the base64 of `getConsignment()`. The indexer defaults to the network's, as for the wallet; regtest needs one. `checkProxyUrl` asks the proxy for `server.info` from JavaScript, as rgb-lib's `check_proxy_url` does (UniFFI does not export it).
-  - Out of band: `outOfBand: true` on a receive makes an invoice with no transport endpoint and needs no connection; on `onchainSend` and `beginEnd.onchainSendBegin` it pays such an invoice. `provideOutOfBandConsignment(consignment, { media })` (receiver) and `provideOutOfBandAck(recipientId)` (sender) complete the transfer.
-  - `issueAssetBfa(params)` (mainnet needs `allowRecklessSchemas`), `link`, `linkBegin` and `linkEnd` (link an IFA or BFA asset to another contract).
-  - `inspectPsbt(psbt)`, `getDescriptors()` (the descriptors of a wallet with a mnemonic hold its private keys).
-  - Types: `WalletRgbLibOnly`, `RgbLibRnSendOptions`, `RgbLibRnOutOfBandConsignmentOptions`, `RgbLibRnIssueAssetBfaParams`, `RgbLibRnPsbtInspection`, `RgbLibRnWalletDescriptors`, `RgbLibRnLinkParams`, `RgbLibRnLinkBeginResult` and the consignment types of `RgbLibWeb` (`ConsignmentInspection`, `ConsignmentValidationResult`, `ValidateConsignmentParams`, `SpvProofFill` and the rest).
+### Added
+
+- Batch sends with `onchainSendBatch()`. Each invoice needs a transport endpoint. Single sends to invoices without one require `outOfBand: true`. Complete them with `provideOutOfBandConsignment()` and `provideOutOfBandAck()`.
+- Receive options for expiry, transport, amount policy, encryption, quota and witness address reuse. Filter `refresh()` by asset, direction and status.
+- BFA issuance, IFA/BFA linking, contract import/export, PSBT inspection and `getDescriptors()`. **Descriptors can contain private keys.**
+- Static `inspectConsignment()`, `validateConsignment()`, `fillSpvProofs()` and `checkProxyUrl()`. See the [API reference](Readme.md#api).
+
+### Changed
+
+- [VSS backups](Readme.md#cloud-backup-vss) now derive secrets from the BIP-39 seed. Legacy backups remain readable. `getVssBackupInfo()` adds `knownVersion`, `legacyBackup` and offline reads. Use `replaceVersion` only to deliberately overwrite a conflicting server backup.
+- File exports preserve pending VSS uploads. VSS restore keeps a local copy of the nonempty wallet it replaces.
+- Invalid amounts raise `INVALID_AMOUNT` and bad call parameters raise `INVALID_PARAMS`. After `SEND_CANCELLED`, start a new send.
+- Mainnet now defaults to `ssl://electrum.iriswallet.com:50003`.
+
+### Fixed
+
+- Sending a UDA to a blank invoice transfers its token. Omit the amount or pass `1`.
+- `deleteTransfers()` accepts batch index 0. `getReceivedMint()` rejects ambiguous matches with `NATIVE_ERROR`.
 
 ## 1.0.0-beta.45 (2026-12-01)
 

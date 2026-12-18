@@ -1,23 +1,23 @@
 {
-  "version": "0.3.0-beta.8",
-  "sourceTag": "0.3.0-beta.8",
-  "sourceRevision": "5006b038f5b3872c3cc21ce18b873bec99d85abc",
+  "version": "0.3.0-beta.9",
+  "sourceTag": "0.3.0-beta.9",
+  "sourceRevision": "be7ce810fa56f4390b49dde83f7a6481821538e8",
   "uniffiVersion": "0.33.0",
-  "bridgeVersion": 12,
+  "bridgeVersion": 13,
   "swiftModule": "RGBLib",
   "ios": {
-    "url": "https://github.com/RGB-Tools/rgb-lib-swift/releases/download/0.3.0-beta.8/rgb_libFFI.xcframework.zip",
-    "sha256": "dbcf62dce798d184096e50efa41f3a73ceee9e215572ae2b6a77d766229822ea",
-    "swiftSourceUrl": "https://raw.githubusercontent.com/RGB-Tools/rgb-lib-swift/1716c1c7bfbc31606dd8504ccadd12c6fb294a73/Sources/RgbLib/RgbLib.swift",
-    "swiftSourceSha256": "3da2c91eacb20698f84c409a2dab5e42a5f06c5f40291ae0ea208f699068bc37",
+    "url": "https://github.com/RGB-Tools/rgb-lib-swift/releases/download/0.3.0-beta.9/rgb_libFFI.xcframework.zip",
+    "sha256": "fa4f9dc72d720f000d463dd6bfaeed4da1da3a2fe9daeec9dbdeec7c3a1eb1b0",
+    "swiftSourceUrl": "https://raw.githubusercontent.com/RGB-Tools/rgb-lib-swift/a6385acae4ba0c38de592a1da610c2cf55fe59ba/Sources/RgbLib/RgbLib.swift",
+    "swiftSourceSha256": "0f5fe0e8378daad868af22672b059585862133b27a86ab3d5aa17e3c03c0ac06",
     "minIosVersion": "16.0"
   },
   "android": {
     "group": "org.rgbtools",
     "artifact": "rgb-lib-android",
-    "version": "0.3.0-beta.8.1",
+    "version": "0.3.0-beta.9",
     "kotlinPackage": "org.rgbtools",
-    "sourceTag": "0.3.0-beta.8.1",
-    "sourceRevision": "5006b038f5b3872c3cc21ce18b873bec99d85abc"
+    "sourceTag": "0.3.0-beta.9",
+    "sourceRevision": "be7ce810fa56f4390b49dde83f7a6481821538e8"
   }
 }

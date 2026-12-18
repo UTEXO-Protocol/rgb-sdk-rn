@@ -303,7 +303,12 @@ export interface RgbLibRnOutOfBandConsignmentOptions {
 }
 /** `issueAssetBfa()` input: a BFA with mint rights and no units. */
 export interface RgbLibRnIssueAssetBfaParams {
-  ticker: string;
+  /**
+   * Optional (rgb-lib 0.3.0-beta.9): omit it or pass `null` to issue without
+   * a ticker. A given ticker has 1 to 16 Unicode characters, any case;
+   * otherwise the call rejects with `INVALID_PARAMS`.
+   */
+  ticker?: string | null;
   name: string;
   precision: number;
   /** How many mint rights to issue, 1 to 255. */
@@ -335,7 +340,8 @@ export interface RgbLibRnPsbtInspection {
   }[];
   totalInputSat: number;
   totalOutputSat: number;
-  feeSat: number;
+  /** Absent when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9). */
+  feeSat?: number;
   signatureCount: number;
   sizeVbytes: number;
 }

@@ -1906,7 +1906,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             return map.ifa(
               await native.issueAssetIfa(
                 handle,
-                params.ticker,
+                // Optional since rgb-lib 0.3.0-beta.9; rgb-lib checks a given one.
+                nullableString(params.ticker, 'ticker'),
                 params.name,
                 param(params.precision, 'precision', 0, 18),
                 amounts,
@@ -3187,7 +3188,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             map.bfa(
               await native.issueAssetBfa(
                 handle,
-                p.ticker,
+                // Optional since rgb-lib 0.3.0-beta.9; rgb-lib checks a given one.
+                nullableString(p.ticker, 'ticker'),
                 p.name,
                 v.precision,
                 v.mintRights,

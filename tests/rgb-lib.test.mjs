@@ -256,14 +256,30 @@ test('each platform accepts only its own rgb-lib pin', () => {
   };
   assert.doesNotThrow(() => assertRuntime(android, 'android'));
   assert.doesNotThrow(() => assertRuntime(runtime, 'ios'));
-  assert.throws(
-    () => assertRuntime(runtime, 'android'),
-    code('NATIVE_VERSION_MISMATCH')
-  );
-  assert.throws(
-    () => assertRuntime(android, 'ios'),
-    code('NATIVE_VERSION_MISMATCH')
-  );
+  // The pins may name the same release (0.3.0-beta.9 on both); a runtime of
+  // any other version or revision is refused on either platform.
+  for (const platform of ['android', 'ios'])
+    for (const other of [
+      { ...runtime, version: '0.0.0-other' },
+      { ...runtime, sourceRevision: '0'.repeat(40) },
+    ])
+      assert.throws(
+        () => assertRuntime(other, platform),
+        code('NATIVE_VERSION_MISMATCH')
+      );
+  if (
+    RGB_LIB_ANDROID_VERSION !== runtime.version ||
+    RGB_LIB_ANDROID_REVISION !== runtime.sourceRevision
+  ) {
+    assert.throws(
+      () => assertRuntime(runtime, 'android'),
+      code('NATIVE_VERSION_MISMATCH')
+    );
+    assert.throws(
+      () => assertRuntime(android, 'ios'),
+      code('NATIVE_VERSION_MISMATCH')
+    );
+  }
 });
 test('native bridges report the manifest bridge version and read artifact provenance', () => {
   const source = (file) =>
@@ -5590,4 +5606,174 @@ test('RGB amounts are bigint, sats stay numbers', async () => {
     amount: 18446744073709551615n,
   });
   await wallet.dispose();
+});
+
+// ── rgb-lib 0.3.0-beta.9 ────────────────────────────────────────────────────
+const beta9Asset = (schema, fields = {}) => ({
+  schema,
+  assetId: `rgb:${schema.toLowerCase()}`,
+  ticker: null,
+  name: schema,
+  details: null,
+  precision: 0,
+  issuedSupply: null,
+  initialSupply: schema === 'Ifa' ? '10' : null,
+  maxSupply: schema === 'Ifa' ? '30' : null,
+  knownCirculatingSupply: '10',
+  timestamp: '1',
+  addedAt: '2',
+  balance: { settled: '10', future: '10', spendable: '10' },
+  media: null,
+  token: null,
+  rejectListUrl: null,
+  ...fields,
+});
+test('beta.9: IFA and BFA are issued without a ticker as null, a given one passes as is', async () => {
+  const issued = [];
+  const { wallet } = fixture({
+    async issueAssetIfa(...args) {
+      issued.push(['ifa', args[1]]);
+      return beta9Asset('Ifa', { ticker: args[1] });
+    },
+    async issueAssetBfa(...args) {
+      issued.push(['bfa', args[1]]);
+      return beta9Asset('Bfa', { ticker: args[1] });
+    },
+  });
+  await wallet.init();
+  const ifa = {
+    name: 'Ifa',
+    precision: 0,
+    amounts: [10],
+    inflationAmounts: [20n],
+    rejectListUrl: null,
+  };
+  const bfa = {
+    name: 'Bfa',
+    precision: 0,
+    mintRights: 1,
+    chainId: 1,
+    contractAddress: '0xaa',
+  };
+  assert.equal((await wallet.issueAssetIfa(ifa)).ticker, null);
+  assert.equal(
+    (await wallet.issueAssetIfa({ ...ifa, ticker: null })).ticker,
+    null
+  );
+  // Any case and Unicode: rgb-lib checks the ticker (1 to 16 characters).
+  assert.equal(
+    (await wallet.issueAssetIfa({ ...ifa, ticker: 'ifa€' })).ticker,
+    'ifa€'
+  );
+  assert.equal((await wallet.issueAssetBfa(bfa)).ticker, null);
+  assert.equal(
+    (await wallet.issueAssetBfa({ ...bfa, ticker: 'B' })).ticker,
+    'B'
+  );
+  assert.deepEqual(issued, [
+    ['ifa', null],
+    ['ifa', null],
+    ['ifa', 'ifa€'],
+    ['bfa', null],
+    ['bfa', 'B'],
+  ]);
+  for (const ticker of ['', 7]) {
+    await assert.rejects(
+      wallet.issueAssetIfa({ ...ifa, ticker }),
+      publicError('INVALID_PARAMS', 'issueAssetIfa')
+    );
+    await assert.rejects(
+      wallet.issueAssetBfa({ ...bfa, ticker }),
+      publicError('INVALID_PARAMS', 'issueAssetBfa')
+    );
+  }
+  assert.equal(issued.length, 5);
+  await wallet.dispose();
+});
+test('beta.9: listed IFA and BFA keep a null ticker; NIA and UDA still need one', () => {
+  const listed = map.assets([beta9Asset('Ifa'), beta9Asset('Bfa')]);
+  assert.equal(listed.ifa[0].ticker, null);
+  assert.equal(listed.bfa[0].ticker, null);
+  assert.ok('ticker' in listed.ifa[0] && 'ticker' in listed.bfa[0]);
+  // The iOS bridge may drop a null field: it still reads as null.
+  const noTicker = beta9Asset('Ifa');
+  delete noTicker.ticker;
+  assert.equal(map.ifa(noTicker).ticker, null);
+  for (const schema of ['Nia', 'Uda'])
+    assert.throws(
+      () => map.assets([beta9Asset(schema, { issuedSupply: '10' })]),
+      (error) => error.code === 'INVALID_NATIVE_RESPONSE'
+    );
+});
+test('beta.9: inspectPsbt omits feeSat when the outputs exceed the inputs', async () => {
+  const inspection = (feeSat) => ({
+    txid: 'a'.repeat(64),
+    inputs: [],
+    outputs: [],
+    totalInputSat: '1',
+    totalOutputSat: '2',
+    feeSat,
+    signatureCount: 0,
+    sizeVbytes: '10',
+  });
+  let feeSat = null;
+  const { wallet } = fixture({
+    async inspectPsbt() {
+      return inspection(feeSat);
+    },
+  });
+  await wallet.init();
+  const none = await wallet.inspectPsbt('cHNidP8=');
+  assert.equal('feeSat' in none, false);
+  feeSat = '5';
+  assert.equal((await wallet.inspectPsbt('cHNidP8=')).feeSat, 5);
+  await wallet.dispose();
+});
+test('beta.9: rgb-lib errors of dry runs, ends and IFA/BFA map to stable codes', () => {
+  const mapped = (code) =>
+    toBackendError(Object.assign(new Error(code), { code }), 'op');
+  for (const [variant, expected] of [
+    ['InvalidTicker', 'INVALID_PARAMS'],
+    ['RecipientIDDuplicated', 'INVALID_PARAMS'],
+    ['UnknownTransfer', 'NATIVE_ERROR'],
+    ['CannotEndTransfer', 'NATIVE_ERROR'],
+    ['UnknownRgbSchema', 'NATIVE_ERROR'],
+  ]) {
+    const error = mapped(`RGB_LIB_${variant}`);
+    assert.equal(error.code, expected, variant);
+    // The variant stays readable on the cause.
+    assert.equal(error.cause.code, `RGB_LIB_${variant}`);
+  }
+});
+test('beta.9: native bridges pass an optional IFA/BFA ticker and a nullable fee', () => {
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const kotlin = source(
+    'android/src/main/java/com/utexo/rgblibrn/RgbLibSessionStore.kt'
+  );
+  const swift = source('ios/RgbLibSwiftHelper.swift');
+  for (const method of ['issueAssetIfa', 'issueAssetBfa']) {
+    assert.ok(kotlin.includes(`w.${method}(optional(p,"ticker"),`), method);
+    assert.ok(
+      swift.includes(`w.${method}(ticker: p.optional("ticker"),`),
+      method
+    );
+  }
+  // NIA and UDA still require a ticker.
+  assert.ok(kotlin.includes('w.issueAssetNia(p.getString("ticker"),'));
+  assert.ok(swift.includes('w.issueAssetNia(ticker: p.string("ticker"),'));
+  assert.ok(
+    source('android/src/main/java/com/utexo/rgblibrn/RgbLibDtos.kt').includes(
+      '"feeSat" to v.feeSat?.let { it.toString() },'
+    )
+  );
+  assert.ok(
+    source('ios/RgbLibDtos.swift').includes(
+      '"feeSat": v.feeSat.map { String($0) as Any } ?? NSNull(),'
+    )
+  );
+  // Every begin reserves: no dry run reaches native (its end would reject
+  // with UnknownTransfer since rgb-lib 0.3.0-beta.9).
+  assert.doesNotMatch(swift, /dryRun: true/);
+  assert.doesNotMatch(kotlin, /Begin\([^\n]*,true\)/);
 });

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`@utexo/rgb-sdk-rn` is the RGB_L1 engine for React Native: `RgbLibRn` over native rgb-lib (upstream 0.3.0-beta.8), with no RLN or LDK. It implements the `SharedWalletApi` engine contract from `@utexo/rgb-sdk-core` plus the rgb-lib extensions (burn, consignment, backups, VSS, maintenance and others). The optional `UTEXOWallet` facade and WebRGB live in `@utexo/rgb-sdk`. The library uses the React Native new architecture (TurboModules + Codegen) and upstream UniFFI bindings on iOS and Android; it does not build a Rust adapter.
+`@utexo/rgb-sdk-rn` is the RGB_L1 engine for React Native: `RgbLibRn` over native rgb-lib (upstream 0.3.0-beta.9), with no RLN or LDK. It implements the `SharedWalletApi` engine contract from `@utexo/rgb-sdk-core` plus the rgb-lib extensions (burn, consignment, backups, VSS, maintenance and others). The optional `UTEXOWallet` facade and WebRGB live in `@utexo/rgb-sdk`. The library uses the React Native new architecture (TurboModules + Codegen) and upstream UniFFI bindings on iOS and Android; it does not build a Rust adapter.
 
 ## Commands
 
@@ -52,7 +52,7 @@ The TurboModule spec is `src/native/NativeRgbLib.ts` (module `'RgbLib'`, Android
 
 ### Native artifacts
 
-`src/bindings/rgb-lib/manifest.json` pins the upstream artifacts for both platforms. On iOS, `scripts/setup-rgb-lib-bindings.mjs` (run by `postinstall`, or `npm run bindings:rgb-lib`) downloads the pinned rgb-lib-swift release (`rgb_libFFI.xcframework.zip`) and the `RgbLib.swift` of its commit, verifies both SHA-256 pins, and builds `ios/RgbLibBindings/` (a dynamic `rgb_libFFI` wrapper of the release library plus the `RGBLib` Swift module); `RgbLib.podspec` refuses to build when the installed bindings do not match the pin. On Android, Gradle resolves the manifest's `android` pin (`group:artifact:version`, upstream `org.rgbtools:rgb-lib-android` 0.3.0-beta.8.1, Kotlin package `org.rgbtools`) from Maven Central; JNA (`net.java.dev.jna:jna:5.17.0@aar`) is required for UniFFI. The two platforms can be pinned to different rgb-lib versions. When bumping rgb-lib, update the manifest and `RGB_LIB_VERSION`/`RGB_LIB_REVISION` (iOS) or `RGB_LIB_ANDROID_VERSION`/`RGB_LIB_ANDROID_REVISION` (Android) in `config.ts` together; `npm test` checks they agree. Rebuild the application after changing native artifacts.
+`src/bindings/rgb-lib/manifest.json` pins the upstream artifacts for both platforms. On iOS, `scripts/setup-rgb-lib-bindings.mjs` (run by `postinstall`, or `npm run bindings:rgb-lib`) downloads the pinned rgb-lib-swift release (`rgb_libFFI.xcframework.zip`) and the `RgbLib.swift` of its commit, verifies both SHA-256 pins, and builds `ios/RgbLibBindings/` (a dynamic `rgb_libFFI` wrapper of the release library plus the `RGBLib` Swift module); `RgbLib.podspec` refuses to build when the installed bindings do not match the pin. On Android, Gradle resolves the manifest's `android` pin (`group:artifact:version`, upstream `org.rgbtools:rgb-lib-android` 0.3.0-beta.9, Kotlin package `org.rgbtools`) from Maven Central; JNA (`net.java.dev.jna:jna:5.17.0@aar`) is required for UniFFI. The two platforms can be pinned to different rgb-lib versions. When bumping rgb-lib, update the manifest and `RGB_LIB_VERSION`/`RGB_LIB_REVISION` (iOS) or `RGB_LIB_ANDROID_VERSION`/`RGB_LIB_ANDROID_REVISION` (Android) in `config.ts` together; `npm test` checks they agree. Rebuild the application after changing native artifacts.
 
 ### Core dependency
 

@@ -251,7 +251,8 @@ export function ifa(value: NativeAsset): AssetIfa {
   known(value.schema, ['Ifa'], 'asset schema');
   return {
     ...baseAsset(value),
-    ticker: required(value.ticker, 'ticker'),
+    // IFA and BFA may have no ticker (rgb-lib 0.3.0-beta.9): null, as in core.
+    ticker: value.ticker ?? null,
     initialSupply: nativeU64(
       required(value.initialSupply, 'initialSupply'),
       'initialSupply'
@@ -360,7 +361,8 @@ export function bfa(value: NativeAsset): AssetBfa {
   known(value.schema, ['Bfa'], 'asset schema');
   return {
     ...baseAsset(value),
-    ticker: required(value.ticker, 'ticker'),
+    // IFA and BFA may have no ticker (rgb-lib 0.3.0-beta.9): null, as in core.
+    ticker: value.ticker ?? null,
     ...(value.initialSupply !== null && {
       initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
     }),
@@ -412,7 +414,11 @@ export function psbtInspection(
     })),
     totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
     totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
-    feeSat: safeAmount(value.feeSat, 'feeSat'),
+    // Absent when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9).
+    ...(value.feeSat !== null &&
+      value.feeSat !== undefined && {
+        feeSat: safeAmount(value.feeSat, 'feeSat'),
+      }),
     signatureCount: value.signatureCount,
     sizeVbytes: safeAmount(value.sizeVbytes, 'sizeVbytes'),
   };

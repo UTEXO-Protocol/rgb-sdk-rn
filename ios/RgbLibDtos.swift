@@ -288,7 +288,7 @@ func rgbDto(_ v: RGBLib.PsbtInspection) -> [String: Any] {
     "outputs": v.outputs.map { rgbDto($0) },
     "totalInputSat": String(v.totalInputSat),
     "totalOutputSat": String(v.totalOutputSat),
-    "feeSat": String(v.feeSat),
+    "feeSat": v.feeSat.map { String($0) as Any } ?? NSNull(),
     "signatureCount": NSNumber(value: v.signatureCount),
     "sizeVbytes": String(v.sizeVbytes),
   ]
@@ -518,7 +518,7 @@ func rgbDto(_ v: RGBLib.AssetIfa) -> [String: Any] {
     "addedAt": String(v.addedAt),
     "balance": rgbDto(v.balance),
     "media": v.media.map { rgbDto($0) as Any } ?? NSNull(),
-    "ticker": v.ticker,
+    "ticker": v.ticker.map { $0 as Any } ?? NSNull(),
     "initialSupply": String(v.initialSupply),
     "maxSupply": String(v.maxSupply),
     "knownCirculatingSupply": String(v.knownCirculatingSupply),
@@ -539,7 +539,7 @@ func rgbDto(_ v: RGBLib.AssetBfa) -> [String: Any] {
     "addedAt": String(v.addedAt),
     "balance": rgbDto(v.balance),
     "media": v.media.map { rgbDto($0) as Any } ?? NSNull(),
-    "ticker": v.ticker,
+    "ticker": v.ticker.map { $0 as Any } ?? NSNull(),
     "knownCirculatingSupply": String(v.knownCirculatingSupply),
     "rejectListUrl": { if case .url(let url)? = v.rejectList { return url as Any }; return NSNull() }(),
   ]

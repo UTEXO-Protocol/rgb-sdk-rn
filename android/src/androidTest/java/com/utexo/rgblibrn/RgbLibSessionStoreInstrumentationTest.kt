@@ -33,7 +33,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAndroidPin() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(12, info["bridgeVersion"])
+    assertEquals(13, info["bridgeVersion"])
     assertEquals(BuildConfig.RGB_LIB_VERSION, info["version"])
     assertEquals(40, (info["sourceRevision"] as String).length)
   }

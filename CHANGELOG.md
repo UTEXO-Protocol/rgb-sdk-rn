@@ -1,6 +1,29 @@
 # Changelog
 
-## 1.0.0-beta.46 (unreleased)
+## 1.0.0-beta.47 (unreleased)
+
+### Upgrade
+
+- Requires `@utexo/rgb-sdk-core@1.0.0-beta.14` and native bridge v13. Run `npm run bindings:rgb-lib`, run `pod install` in `ios/`, then rebuild the app.
+- Android (`org.rgbtools:rgb-lib-android`) and iOS (rgb-lib-swift) now use upstream rgb-lib 0.3.0-beta.9. **Back up before upgrading.**
+- **IFA and BFA assets do not carry over.** rgb-lib 0.3.0-beta.9 gives IFA and BFA new schema IDs, and there is no migration: IFA and BFA assets issued or received with an earlier version are no longer recognized, and loading or refreshing them rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownRgbSchema`). Before upgrading, send them to a wallet that stays on 1.0.0-beta.46 or earlier, and complete or fail their pending transfers. NIA, CFA and UDA assets are not affected.
+
+### Breaking
+
+- `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it. `getAssetMetadata()` omits it in that case.
+- `rgbLib.inspectPsbt()` omits `feeSat` when the outputs exceed the inputs.
+- `RecipientIDDuplicated` (a recipient ID given twice, in a send or, now, an inflation) rejects with `INVALID_PARAMS` instead of `NATIVE_ERROR`.
+
+### Added
+
+- `issueAssetIfa()` and `issueAssetBfa()` take an optional `ticker`: omit it or pass `null` to issue without one. A given ticker has 1 to 16 Unicode characters, in any case (IFA no longer requires capital letters). An invalid one rejects with `INVALID_PARAMS` (`cause.code` is `RGB_LIB_InvalidTicker`). NIA and UDA still require a ticker.
+
+### Changed
+
+- An end step whose begin is unknown to the wallet, or whose transfer was failed with `failTransfers()`, rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownTransfer`) and broadcasts nothing. `onchainSendEnd()` ends only a send that is still waiting for its end step; a repeated end of a submitted send still returns its result. The begin steps of this SDK already reserve their inputs (none is a dry run), so their flows do not change.
+- rgb-lib 0.3.0-beta.9 fixes: a released transaction is checked against the sender key of the consignment and accepted only for the transfer's own txid; a send cancelled when it was ended can be failed after its recipients ACKed, and `refresh()` never broadcasts it; recipient amounts over u64 reject instead of crashing; backups with short reads encrypt and decrypt correctly.
+
+## 1.0.0-beta.46 (2026-12-18)
 
 ### Upgrade
 

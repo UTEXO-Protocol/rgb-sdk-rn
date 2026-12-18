@@ -287,7 +287,8 @@ export type NativePsbtInspection = {
   }[];
   totalInputSat: string;
   totalOutputSat: string;
-  feeSat: string;
+  /** `null` when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9). */
+  feeSat: string | null;
   signatureCount: number;
   sizeVbytes: string;
 };
@@ -436,9 +437,10 @@ export interface Spec extends TurboModule {
     mediaFilePath: string | null,
     attachmentsFilePaths: string[]
   ): Promise<NativeAsset>;
+  /** `ticker` is optional for IFA and BFA (rgb-lib 0.3.0-beta.9). */
   issueAssetIfa(
     handle: string,
-    ticker: string,
+    ticker: string | null,
     name: string,
     precision: number,
     amounts: string[],
@@ -672,9 +674,10 @@ export interface Spec extends TurboModule {
     consignment: string,
     media: string[]
   ): Promise<NativeRefreshedTransfer[]>;
+  /** `ticker` is optional for IFA and BFA (rgb-lib 0.3.0-beta.9). */
   issueAssetBfa(
     handle: string,
-    ticker: string,
+    ticker: string | null,
     name: string,
     precision: number,
     mintRights: number,

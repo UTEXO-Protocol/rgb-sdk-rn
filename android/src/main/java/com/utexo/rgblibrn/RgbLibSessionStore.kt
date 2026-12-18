@@ -625,7 +625,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 12,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 13,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }
@@ -712,7 +712,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "issueAssetNia" -> rgbDto(w.issueAssetNia(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() }))
       "issueAssetCfa" -> rgbDto(w.issueAssetCfa(p.getString("name"),optional(p,"details"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },optional(p,"filePath")))
       "issueAssetUda" -> rgbDto(w.issueAssetUda(p.getString("ticker"),p.getString("name"),optional(p,"details"),number(p,"precision",18).toUByte(),optional(p,"mediaFilePath"),strings(p,"attachmentsFilePaths")))
-      "issueAssetIfa" -> rgbDto(w.issueAssetIfa(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },strings(p,"inflationAmounts").map { it.toULong() },optional(p,"rejectListUrl"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
+      "issueAssetIfa" -> rgbDto(w.issueAssetIfa(optional(p,"ticker"),p.getString("name"),number(p,"precision",18).toUByte(),strings(p,"amounts").map { it.toULong() },strings(p,"inflationAmounts").map { it.toULong() },optional(p,"rejectListUrl"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
       "inflate" -> rgbDto(w.inflate(online(s),p.getString("assetId"),strings(p,"amounts").map { it.toULong() },amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte()))
       "burn" -> rgbDto(w.burn(online(s),p.getString("assetId"),amount(p,"amount"),optional(p,"burnReason"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte()))
       "createUtxosBegin" -> w.createUtxosBegin(online(s),p.getBoolean("upTo"),if(p.isNull("num")) null else number(p,"num",255).toUByte(),if(p.isNull("size")) null else number(p,"size",0xffffffffL).toUInt(),amount(p,"feeRate"),p.getBoolean("skipSync"),false)
@@ -741,7 +741,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
       "drainToEnd" -> w.drainToEnd(online(s),p.getString("signedPsbt"))
       "provideOutOfBandAck" -> w.provideOutOfBandAck(online(s),p.getString("recipientId"))?.let { rgbDto(it) }
       "provideOutOfBandConsignment" -> provideOutOfBandConsignment(s,p)
-      "issueAssetBfa" -> rgbDto(w.issueAssetBfa(p.getString("ticker"),p.getString("name"),number(p,"precision",18).toUByte(),number(p,"mintRights",255).toUByte(),p.getString("chainId").toULongOrNull() ?: fail("Invalid chainId"),p.getString("contractAddress"),optional(p,"rejectListAddress"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
+      "issueAssetBfa" -> rgbDto(w.issueAssetBfa(optional(p,"ticker"),p.getString("name"),number(p,"precision",18).toUByte(),number(p,"mintRights",255).toUByte(),p.getString("chainId").toULongOrNull() ?: fail("Invalid chainId"),p.getString("contractAddress"),optional(p,"rejectListAddress"),p.getBoolean("linkRight"),optional(p,"linkedFromContract"),p.getBoolean("skipContractChecks")))
       "inspectPsbt" -> rgbDto(w.inspectPsbt(p.getString("psbt")))
       "getDescriptors" -> rgbDto(w.getDescriptors())
       "link" -> rgbDto(w.link(online(s),p.getString("assetId"),p.getString("linkedToContract"),amount(p,"feeRate"),number(p,"minConfirmations",255).toUByte(),p.getBoolean("skipContractChecks")))

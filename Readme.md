@@ -146,6 +146,8 @@ const asset = await wallet.issueAssetNia({
 
 `issueAssetCfa`, `issueAssetUda` and `issueAssetIfa` issue the other schemas.
 
+NIA and UDA need a `ticker`. For IFA and BFA (`issueAssetBfa`) it is optional: an asset issued without one lists with `ticker: null`. A ticker has 1 to 16 Unicode characters, in any case.
+
 ## Back up and restore
 
 The mnemonic recovers bitcoin only. RGB assets also need the wallet's data (contracts and transfer history), so make an encrypted backup after each transfer:

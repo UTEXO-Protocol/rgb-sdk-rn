@@ -5743,7 +5743,7 @@ test('beta.9: rgb-lib errors of dry runs, ends and IFA/BFA map to stable codes',
     toBackendError(Object.assign(new Error(code), { code }), 'op');
   for (const [variant, expected] of [
     ['InvalidTicker', 'INVALID_PARAMS'],
-    // The bridges report rgb-lib's own names, as rgb-sdk-web.
+    // The bridges report rgb-lib's own names.
     ['RecipientIDDuplicated', 'INVALID_PARAMS'],
     ['InvalidRecipientID', 'INVALID_PARAMS'],
     ['Offline', 'WALLET_OFFLINE'],

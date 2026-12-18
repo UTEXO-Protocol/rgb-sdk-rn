@@ -29,7 +29,7 @@ const BRIDGE_CODES: readonly WalletBackendErrorCode[] = [
 
 /**
  * rgb-lib error variants, without the `RGB_LIB_` bridge prefix. The bridges
- * report rgb-lib's own names (`RecipientIDDuplicated`, as rgb-sdk-web), not
+ * report rgb-lib's own names (`RecipientIDDuplicated`), not
  * UniFFI's (`src/bindings/rgb-lib/error-names.json`).
  */
 function libraryCode(variant: string): WalletBackendErrorCode {
@@ -40,7 +40,7 @@ function libraryCode(variant: string): WalletBackendErrorCode {
   if (variant === 'SendCancelled') return 'SEND_CANCELLED';
   // A recipient ID given twice (send, and inflate since rgb-lib 0.3.0-beta.9).
   if (variant === 'RecipientIDDuplicated') return 'INVALID_PARAMS';
-  // As rgb-sdk-web: the engine connects first, so this is a backstop.
+  // The engine connects first, so this is a backstop.
   if (variant === 'Offline') return 'WALLET_OFFLINE';
   if (variant.startsWith('Invalid')) return 'INVALID_PARAMS';
   if (variant.startsWith('Insufficient')) return 'INSUFFICIENT_FUNDS';

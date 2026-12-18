@@ -414,7 +414,7 @@ try {
 | `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed                           |
 | `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged                           |
 
-For `NATIVE_ERROR`, `cause.code` is `RGB_LIB_` and the rgb-lib error variant, spelled exactly as rgb-lib spells it (`RGB_LIB_RecipientIDDuplicated`), as in `@utexo/rgb-sdk-web`. For example:
+For `NATIVE_ERROR`, `cause.code` is `RGB_LIB_` and the rgb-lib error variant, spelled exactly as rgb-lib spells it (`RGB_LIB_RecipientIDDuplicated`), not as the native bindings spell it. For example:
 
 - `RGB_LIB_UnknownTransfer`: the end step's PSBT is of no operation this wallet began, or its failed batch was deleted. Nothing was broadcast.
 - `RGB_LIB_CannotEndTransfer`: the transfer is no longer waiting for its end step, for example a send failed with `failTransfers()`. A repeated end of a send that already succeeded returns its result instead.

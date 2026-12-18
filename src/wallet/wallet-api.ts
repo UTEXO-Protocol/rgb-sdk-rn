@@ -340,7 +340,7 @@ export interface RgbLibRnPsbtInspection {
   }[];
   totalInputSat: number;
   totalOutputSat: number;
-  /** `null` when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9), as in rgb-sdk-web. */
+  /** `null` when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9). */
   feeSat: number | null;
   signatureCount: number;
   sizeVbytes: number;

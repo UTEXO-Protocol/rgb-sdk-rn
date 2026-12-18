@@ -42,7 +42,7 @@ private func rgbRolledBack(_ error: Error) -> String {
   return rgbJsonText(["message": "The restored wallet does not open; the previous wallet was put back", "cause": cause])
 }
 /// `RGB_LIB_<Variant>` with rgb-lib's own variant name (`RecipientIDDuplicated`,
-/// not UniFFI's `RecipientIdDuplicated`), matching the Kotlin bridge and rgb-sdk-web. Used for rejections and for per-transfer refresh failures.
+/// not UniFFI's `RecipientIdDuplicated`), matching the Kotlin bridge. Used for rejections and for per-transfer refresh failures.
 /// The case name comes from reflection (payload cases) or the bare case text
 /// (payload-free cases), never from a type-qualified description.
 func rgbLibErrorCode(_ error: RGBLib.RgbLibError) -> String {

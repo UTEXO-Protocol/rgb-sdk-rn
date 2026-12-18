@@ -15,8 +15,7 @@ internal class RgbLibBridgeError(val code: String, message: String) : Exception(
 /**
  * `RGB_LIB_<Variant>` with rgb-lib's own variant name (`RecipientIDDuplicated`,
  * not UniFFI's `RecipientIdDuplicated`), matching RgbLibSwiftHelper's
- * rgbLibErrorCode and rgb-sdk-web. Used for rejections and for per-transfer
- * refresh failures.
+ * rgbLibErrorCode. Used for rejections and for per-transfer refresh failures.
  */
 internal fun rgbLibErrorCode(error: RgbLibException) = "RGB_LIB_" + rgbLibErrorName(error.javaClass.simpleName)
 /**

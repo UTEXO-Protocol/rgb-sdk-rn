@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // rgb-lib error variant names, as the SDK reports them in `cause.code`
-// (`RGB_LIB_<Variant>`, as rgb-sdk-web does). UniFFI renames variants to
+// (`RGB_LIB_<Variant>`). UniFFI renames variants to
 // UpperCamelCase (`RecipientIDDuplicated` is `RecipientIdDuplicated` in Kotlin
 // and Swift), so the bridges translate the UniFFI name back with the table
 // this script generates.

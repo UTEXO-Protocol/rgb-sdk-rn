@@ -414,8 +414,8 @@ export function psbtInspection(
     })),
     totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
     totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
-    // null when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9), as in
-    // rgb-sdk-web; the iOS bridge may drop the null field.
+    // null when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9); the iOS
+    // bridge may drop the null field.
     feeSat:
       value.feeSat === null || value.feeSat === undefined
         ? null

@@ -2,13 +2,32 @@ import type {
   OnchainWalletApi,
   OnchainWalletBackend,
   RgbLibRnBeginEndFlows,
+  RgbLibRnOfflineVssBackupInfo,
+  RgbLibRnVssBackupInfo,
+  RgbLibRnVssBackupOptions,
   WalletBitcoin,
   WalletRgb,
   WalletHistory,
   WalletBackup,
   WalletBfa,
   WalletMaintenance,
+  WalletRgbLibOnly,
 } from '../wallet-api';
+import {
+  checkProxyUrlWith,
+  fillSpvProofsWith,
+  inspectConsignmentWith,
+  validateConsignmentWith,
+} from './consignment';
+import type {
+  ConsignmentData,
+  ConsignmentInspection,
+  ConsignmentValidationResult,
+  FillSpvProofsParams,
+  InspectConsignmentOptions,
+  SpvProofFill,
+  ValidateConsignmentParams,
+} from './consignment';
 
 import type {
   AddressRotationApi,
@@ -41,6 +60,7 @@ export class RgbLibRn
   implements
     OnchainWalletApi<RgbLibRnUnlockParams>,
     WalletMaintenance,
+    WalletRgbLibOnly,
     // The engine contract (core) and the extensions rgb-lib implements.
     SharedWalletApi<RgbLibRnUnlockParams>,
     RestartableWalletApi<RgbLibRnUnlockParams>,
@@ -64,7 +84,57 @@ export class RgbLibRn
    * The engine contract this class implements. Embedded here, never read
    * from core: a newer core copy must not make this engine claim more.
    */
-  readonly contractVersion = '1' as const;
+  readonly contractVersion = '2' as const;
+
+  /**
+   * What a consignment holds: the asset, its genesis, and the transitions of
+   * the selected bundles (default: the terminal ones). Takes the bytes or the
+   * base64 string `getConsignment()` returns. Needs no wallet and no network.
+   * It does not validate the consignment, and it does not mean the witness
+   * transactions are broadcast.
+   */
+  static inspectConsignment(
+    consignment: ConsignmentData,
+    options?: InspectConsignmentOptions
+  ): Promise<ConsignmentInspection> {
+    return inspectConsignmentWith(consignment, options);
+  }
+  /**
+   * Validates a consignment as rgb-lib does, without a wallet: the RGB rules,
+   * the witnesses through the indexer (default: the network's, as for the
+   * wallet; regtest needs one), BFA mints through `evmRpcUrls`, and the
+   * asset's reject list. Pass `txid` for a witness that may not be broadcast
+   * yet. A valid consignment resolves with `valid: true`; one that is not
+   * valid, not for `expectedAssetId`, or without the `txid` witness resolves
+   * with `valid: false` and an `error` reason. Bad arguments and bytes that
+   * are no consignment reject (`INVALID_CONFIG`, `INVALID_PARAMS`), as do
+   * indexer or EVM failures (`NATIVE_ERROR`).
+   */
+  static validateConsignment(
+    consignment: ConsignmentData,
+    params: ValidateConsignmentParams
+  ): Promise<ConsignmentValidationResult> {
+    return validateConsignmentWith(consignment, params);
+  }
+  /**
+   * Adds the SPV proofs the witnesses of a transfer consignment miss, from
+   * the indexer, without a wallet. `consignment` holds the new bytes when a
+   * proof was added.
+   */
+  static fillSpvProofs(
+    consignment: ConsignmentData,
+    params: FillSpvProofsParams
+  ): Promise<SpvProofFill> {
+    return fillSpvProofsWith(consignment, params);
+  }
+  /**
+   * Resolves when `proxyUrl` (`rpc(s)://` or `http(s)://`) is an RGB proxy
+   * of the protocol version rgb-lib supports; rejects otherwise. Needs no
+   * wallet.
+   */
+  static checkProxyUrl(proxyUrl: string): Promise<void> {
+    return checkProxyUrlWith(proxyUrl);
+  }
   /** Signing and fee reading; absent on a watch-only wallet, which cannot sign. */
   readonly psbt: IPsbtSigning | undefined;
   /** Prepare, approve and submit as separate steps. */
@@ -160,11 +230,17 @@ export class RgbLibRn
   checkIndexerUrl(...args: Parameters<WalletBitcoin['checkIndexerUrl']>) {
     return this.ports.bitcoin.checkIndexerUrl(...args);
   }
-  /** RGB_L1 only. */
+  /**
+   * rgb-lib's `drainTo`: sends every UTXO, colored ones included, to
+   * `address`. **It destroys every RGB asset of the wallet**, so
+   * `destroyAssets: true` is required (else `INVALID_PARAMS` before anything
+   * else). Resolves with the txid. Two steps: `beginEnd.drainToBegin` and
+   * `beginEnd.drainToEnd`.
+   */
   drainTo(...args: Parameters<WalletMaintenance['drainTo']>) {
     return this.ports.maintenance.drainTo(...args);
   }
-  /** RGB_L1 only. */
+  /** rgb-lib's `deleteTransfers`: deletes failed transfers, one batch or all. */
   deleteTransfers(...args: Parameters<WalletMaintenance['deleteTransfers']>) {
     return this.ports.maintenance.deleteTransfers(...args);
   }
@@ -183,6 +259,12 @@ export class RgbLibRn
   }
   getAssetMetadata(...args: Parameters<WalletRgb['getAssetMetadata']>) {
     return this.ports.rgb.getAssetMetadata(...args);
+  }
+  exportContract(...args: Parameters<WalletRgb['exportContract']>) {
+    return this.ports.rgb.exportContract(...args);
+  }
+  importContract(...args: Parameters<WalletRgb['importContract']>) {
+    return this.ports.rgb.importContract(...args);
   }
   issueAssetCfa(...args: Parameters<WalletRgb['issueAssetCfa']>) {
     return this.ports.rgb.issueAssetCfa(...args);
@@ -214,6 +296,14 @@ export class RgbLibRn
   onchainSend(...args: Parameters<WalletRgb['onchainSend']>) {
     return this.ports.rgb.onchainSend(...args);
   }
+  /**
+   * Pays several invoices in one transaction. Every invoice needs a
+   * transport endpoint. Two steps: `beginEnd.onchainSendBatchBegin`, then
+   * `beginEnd.onchainSendEnd`.
+   */
+  onchainSendBatch(...args: Parameters<WalletRgb['onchainSendBatch']>) {
+    return this.ports.rgb.onchainSendBatch(...args);
+  }
   decodeRGBInvoice(...args: Parameters<WalletRgb['decodeRGBInvoice']>) {
     return this.ports.rgb.decodeRGBInvoice(...args);
   }
@@ -242,7 +332,10 @@ export class RgbLibRn
   ) {
     return this.ports.history.listOnchainTransfers(...args);
   }
-  /** Refreshes pending transfers; `skipSync: true` skips the sync first. */
+  /**
+   * Refreshes pending transfers, or those of `assetId` and of the statuses
+   * and directions in `filter`; `skipSync: true` skips the sync first.
+   */
   refresh(...args: Parameters<WalletHistory['refresh']>) {
     return this.ports.history.refresh(...args);
   }
@@ -272,9 +365,12 @@ export class RgbLibRn
    * Uploads the wallet state to the VSS server now and returns the new
    * server version. Rejects with `VSS_VERSION_CONFLICT` when the server has
    * a version this wallet did not upload or restore; retrying does not help.
+   * Then decide which state to keep: another install's, with
+   * `restoreFromVss({ overwrite: true })`, or this one's, with
+   * `backupToVss({ replaceVersion: serverVersion })`.
    */
-  backupToVss() {
-    return this.ports.vss.backupToVss();
+  backupToVss(options?: RgbLibRnVssBackupOptions) {
+    return this.ports.vss.backupToVss(options);
   }
   /**
    * Replaces the local wallet state with the VSS backup. Only after `init()`
@@ -284,12 +380,84 @@ export class RgbLibRn
   restoreFromVss(options?: { overwrite?: boolean }) {
     return this.ports.vss.restoreFromVss(options);
   }
-  /** Whether the server holds a backup, its version, and whether one is due. */
-  getVssBackupInfo() {
-    return this.ports.vss.getVssBackupInfo();
+  /**
+   * Whether the server holds a backup, its version, the version this wallet
+   * knows, and whether an upload is due. `{ offline: true }` answers from the
+   * local state only, without a server call.
+   */
+  getVssBackupInfo(): Promise<RgbLibRnVssBackupInfo>;
+  getVssBackupInfo(options: {
+    offline: true;
+  }): Promise<RgbLibRnOfflineVssBackupInfo>;
+  getVssBackupInfo(options?: {
+    offline?: boolean;
+  }): Promise<RgbLibRnVssBackupInfo | RgbLibRnOfflineVssBackupInfo>;
+  getVssBackupInfo(options?: { offline?: boolean }) {
+    return this.ports.vss.getVssBackupInfo(options);
   }
   getBfaCapabilities() {
     return this.ports.bfa.getBfaCapabilities();
+  }
+  /**
+   * Out of band, sender side: records the receiver's ACK of a send made with
+   * `outOfBand: true`. Resolves with the operation when this ACK completes
+   * the batch and its TX is broadcast, else `undefined`.
+   */
+  provideOutOfBandAck(
+    ...args: Parameters<WalletRgbLibOnly['provideOutOfBandAck']>
+  ) {
+    return this.ports.rgbLib.provideOutOfBandAck(...args);
+  }
+  /**
+   * Out of band, receiver side: takes the consignment the sender handed over
+   * (bytes or base64) for an invoice made with `outOfBand: true`, validates
+   * it and accepts it. The result is `refresh()`'s. Then give the sender the
+   * ACK.
+   */
+  provideOutOfBandConsignment(
+    ...args: Parameters<WalletRgbLibOnly['provideOutOfBandConsignment']>
+  ) {
+    return this.ports.rgbLib.provideOutOfBandConsignment(...args);
+  }
+  /**
+   * Issues a BFA (Bridged Fungible Asset) with mint rights and no units;
+   * mainnet needs `allowRecklessSchemas`.
+   */
+  issueAssetBfa(...args: Parameters<WalletRgbLibOnly['issueAssetBfa']>) {
+    return this.ports.rgbLib.issueAssetBfa(...args);
+  }
+  /**
+   * What a PSBT (base64) spends and pays, and which inputs and outputs are
+   * this wallet's, without signing or changing it.
+   */
+  inspectPsbt(...args: Parameters<WalletRgbLibOnly['inspectPsbt']>) {
+    return this.ports.rgbLib.inspectPsbt(...args);
+  }
+  /**
+   * The colored and vanilla output descriptors. **A wallet opened from a
+   * mnemonic gives descriptors that hold its account private keys**: treat
+   * them as the mnemonic.
+   */
+  getDescriptors() {
+    return this.ports.rgbLib.getDescriptors();
+  }
+  /**
+   * Links an IFA or BFA asset that has the link right to another contract.
+   * Mainnet needs `allowRecklessSchemas`.
+   */
+  link(...args: Parameters<WalletRgbLibOnly['link']>) {
+    return this.ports.rgbLib.link(...args);
+  }
+  /**
+   * {@link link} in two steps: the unsigned PSBT to sign elsewhere; release
+   * its inputs with `failTransfers` if it is not approved.
+   */
+  linkBegin(...args: Parameters<WalletRgbLibOnly['linkBegin']>) {
+    return this.ports.rgbLib.linkBegin(...args);
+  }
+  /** Broadcasts a signed {@link linkBegin} PSBT. */
+  linkEnd(...args: Parameters<WalletRgbLibOnly['linkEnd']>) {
+    return this.ports.rgbLib.linkEnd(...args);
   }
   burn(...args: Parameters<WalletBfa['burn']>) {
     return this.ports.bfa.burn(...args);

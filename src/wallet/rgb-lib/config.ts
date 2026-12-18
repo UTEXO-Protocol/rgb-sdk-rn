@@ -5,10 +5,21 @@ import {
 } from '../network-endpoints';
 import { WalletBackendError } from '../wallet-errors';
 
-/** Release of the Swift and Kotlin bindings, as written in their `version.json`. */
-export const RGB_LIB_VERSION = '0.3.0-beta.7-upstream-dev-bfa.8-bfa';
-export const RGB_LIB_REVISION = 'cafe66e49d58038a69dd05f8065e3fe96a9d1601';
-export const RGB_LIB_BRIDGE_VERSION = 10;
+/**
+ * The iOS pin: the upstream rgb-lib-swift release and the rgb-lib commit it
+ * is built from. The installer writes them into the framework; the bridge
+ * reports them.
+ */
+export const RGB_LIB_VERSION = '0.3.0-beta.8';
+export const RGB_LIB_REVISION = '5006b038f5b3872c3cc21ce18b873bec99d85abc';
+/**
+ * The Android pin (`android` in the manifest): upstream rgb-lib-kotlin and
+ * the rgb-lib commit it is built from. The bridge reports it from BuildConfig.
+ */
+export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.8.1';
+export const RGB_LIB_ANDROID_REVISION =
+  '5006b038f5b3872c3cc21ce18b873bec99d85abc';
+export const RGB_LIB_BRIDGE_VERSION = 12;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {
@@ -17,7 +28,23 @@ export interface RgbLibRnOptions {
   storageDirPath: string;
   witnessVersion?: 'taproot' | 'segwit-v0';
   maxAllocationsPerUtxo?: number;
+  /**
+   * rgb-lib's `addressReuseVanilla`, default `false`. With `false`,
+   * `getAddress()` gives a new vanilla address each call; with `true`,
+   * always the same one, and `rotateVanillaAddress()` rejects with
+   * `UNSUPPORTED_CAPABILITY`. rgb-lib records it when it creates the wallet:
+   * a wallet opened later with another value fails with its
+   * `WalletSettingMismatch` (`NATIVE_ERROR`). Wallets created by SDK
+   * 1.0.0-beta.45 and earlier have `false`.
+   */
   reuseAddresses?: boolean;
+  /**
+   * rgb-lib's `addressReuseColoredAuto`, default `false`: whether rgb-lib
+   * reuses colored addresses for witness receives by itself. Recorded at
+   * wallet creation, as `reuseAddresses`; wallets created by SDK
+   * 1.0.0-beta.45 and earlier have `false`.
+   */
+  reuseColoredAddresses?: boolean;
   /**
    * rgb-lib's `allowRecklessSchemas`, default `false`. rgb-lib refuses to
    * open a mainnet wallet that supports IFA or BFA unless it is `true`. With
@@ -33,11 +60,16 @@ export interface RgbLibRnOptions {
    * regtest and signet_custom, where VSS is off unless this or `vss` is set;
    * `null` turns VSS off. The store is
    * `wallet_<masterFingerprint>_<network>_<witnessVersion>_rn`, and the
-   * signing key and backup password come from the mnemonic. Construction
-   * and `init()` make no VSS call.
+   * signing key and backup password come from the BIP-39 seed of the
+   * mnemonic. Construction and `init()` make no VSS call.
    */
   vssUrl?: string | null;
-  /** An explicit VSS identity instead of the derived one; not with `vssUrl`. */
+  /**
+   * An explicit VSS identity instead of the seed-derived one; not with
+   * `vssUrl`. The backup password stays derived from the mnemonic text, and
+   * the app must keep the signing key: such a backup does not restore from
+   * the mnemonic alone.
+   */
   vss?: VssBackupConfig;
 }
 
@@ -203,12 +235,9 @@ export function validateWalletParams(params: RgbLibRnParams) {
     1,
     0xffffffff
   );
-  if (
-    params.reuseAddresses !== undefined &&
-    typeof params.reuseAddresses !== 'boolean'
-  ) {
-    invalidConfig('reuseAddresses must be a boolean');
-  }
+  for (const field of ['reuseAddresses', 'reuseColoredAddresses'] as const)
+    if (params[field] !== undefined && typeof params[field] !== 'boolean')
+      invalidConfig(`${field} must be a boolean`);
   if (
     params.allowRecklessSchemas !== undefined &&
     typeof params.allowRecklessSchemas !== 'boolean'
@@ -294,13 +323,16 @@ function proxyEndpoint(value: string) {
 }
 
 /**
- * Validates online parameters. With `network`, a missing indexer or proxy
- * falls back to the same network defaults RGB_LN uses.
+ * The indexer of `params` (`indexer`, or `indexerUrl` with the protocol
+ * read from its scheme), else the network's default.
  */
-export function resolveRgbLibConfig(
-  params: RgbLibRnUnlockParams,
+export function resolveIndexer(
+  params: {
+    indexer?: RgbLibRnIndexer;
+    indexerUrl?: string;
+  },
   network?: string
-): ResolvedRgbLibConfig {
+): RgbLibRnIndexer {
   if (
     !params ||
     (params.indexer !== undefined && params.indexerUrl !== undefined)
@@ -348,20 +380,46 @@ export function resolveRgbLibConfig(
   } else {
     indexer = { ...indexer };
   }
+  return indexer;
+}
+
+/** One `evmRpcUrls` entry: a positive u64 decimal chain ID and an HTTP(S) URL. */
+export function evmRpcUrl(chainId: string, endpoint: string): string {
+  if (
+    !/^[1-9]\d{0,19}$/.test(chainId) ||
+    BigInt(chainId) > 0xffffffffffffffffn
+  ) {
+    invalidConfig('EVM chain IDs must be positive u64 decimal strings');
+  }
+  url(endpoint, ['https://', 'http://'], 'EVM RPC');
+  return endpoint;
+}
+
+/** A proxy URL in either form, as the HTTP(S) URL its JSON-RPC answers on. */
+export function proxyHttpUrl(value: string): string {
+  return proxyEndpoint(value)
+    .replace(/^rpcs:/, 'https:')
+    .replace(/^rpc:/, 'http:');
+}
+
+/**
+ * Validates online parameters. With `network`, a missing indexer or proxy
+ * falls back to the same network defaults RGB_LN uses.
+ */
+export function resolveRgbLibConfig(
+  params: RgbLibRnUnlockParams,
+  network?: string
+): ResolvedRgbLibConfig {
+  const indexer = resolveIndexer(params, network);
+  const defaults =
+    network === undefined ? undefined : getNetworkDefaults(network);
   const requestedProxy = params.proxyEndpoint ?? defaults?.proxyEndpoint;
   if (!requestedProxy) invalidConfig('A proxy endpoint is required');
   const proxy = proxyEndpoint(requestedProxy);
   const evmRpcUrls: Record<string, string> = {};
   const evmMintLockBlocks: Record<string, RgbLibRnMintLockBlocks> = {};
   for (const [chainId, endpoint] of Object.entries(params.evmRpcUrls ?? {})) {
-    if (
-      !/^[1-9]\d{0,19}$/.test(chainId) ||
-      BigInt(chainId) > 0xffffffffffffffffn
-    ) {
-      invalidConfig('EVM chain IDs must be positive u64 decimal strings');
-    }
-    url(endpoint, ['https://', 'http://'], 'EVM RPC');
-    evmRpcUrls[chainId] = endpoint;
+    evmRpcUrls[chainId] = evmRpcUrl(chainId, endpoint);
     const bounds =
       params.evmMintLockBlocks?.[chainId] ?? DEFAULT_EVM_MINT_LOCK_BLOCKS;
     if (!bounds || typeof bounds !== 'object') {

@@ -1,4 +1,5 @@
 import { ValidationError } from '@utexo/rgb-sdk-core';
+import type { AmountInput } from '@utexo/rgb-sdk-core';
 import type { AssetSchemaName, ReceiveAssignmentKind } from '../types';
 
 /**
@@ -40,7 +41,7 @@ const RECEIVE_KINDS: Record<ReceiveAssignmentKind, 'amount' | 'none'> = {
  */
 export function resolveReceiveAssignment(
   kind: ReceiveAssignmentKind | undefined,
-  amount: number | undefined
+  amount: AmountInput | undefined
 ): ReceiveAssignmentKind {
   const resolved = kind ?? (amount === undefined ? 'Any' : 'Fungible');
   // Own keys only: `toString` or `__proto__` must not pass as a kind.
@@ -78,4 +79,28 @@ export function validateAssetSchemas(
         'filterAssetSchemas'
       );
   return [...list];
+}
+
+/**
+ * A per-call integer argument. Out of range rejects with `INVALID_PARAMS`
+ * (core `ValidationError`); `integer()` from the config module is for
+ * constructor options (`INVALID_CONFIG`).
+ */
+export function param(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number
+): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  )
+    throw new ValidationError(
+      `${field} must be an integer between ${min} and ${max}`,
+      field
+    );
+  return value;
 }

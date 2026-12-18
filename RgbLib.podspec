@@ -34,6 +34,7 @@ Pod::Spec.new do |s|
   # Same criteria as installedMatches() in scripts/setup-rgb-lib-bindings.mjs.
   checks = %w[version sourceRevision uniffiVersion swiftModule].map { |field| [field, installed[field], pin[field]] }
   checks << ["ios.sha256", installed.dig("ios", "sha256"), pin["ios"]["sha256"]]
+  checks << ["ios.swiftSourceSha256", installed.dig("ios", "swiftSourceSha256"), pin["ios"]["swiftSourceSha256"]]
   checks.each do |field, actual, expected|
     unless actual == expected
       raise "RgbLib: rgb-lib iOS bindings #{field} is #{actual.inspect}, expected #{expected.inspect}. #{fix}"
@@ -44,7 +45,7 @@ Pod::Spec.new do |s|
   native_frameworks.each do |framework|
     raise "RgbLib: #{framework} is missing. #{fix}" unless File.directory?(File.join(__dir__, framework))
   end
-  provenance = "ios/RgbLibBindings/RGBLib.xcframework/ios-arm64/RGBLib.framework/rgb-lib-bfa-version.json"
+  provenance = "ios/RgbLibBindings/RGBLib.xcframework/ios-arm64/RGBLib.framework/rgb-lib-version.json"
   raise "RgbLib: #{provenance} is missing. #{fix}" unless File.file?(File.join(__dir__, provenance))
 
   # The release is built for this iOS version, and App Store upload rejects

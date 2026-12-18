@@ -6,6 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The Kotlin package of the pinned Android binding (iOS has its own pin).
+const { kotlinPackage } = JSON.parse(
+  fs.readFileSync(path.join(root, 'src/bindings/rgb-lib/manifest.json'), 'utf8')
+).android;
 const source = ts.createSourceFile(
   'NativeRgbLib.ts',
   fs.readFileSync(path.join(root, 'src/native/NativeRgbLib.ts'), 'utf8'),
@@ -118,13 +122,15 @@ package com.utexo.rgblibrn
 
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
-import com.utexo.RgbLibException
+import ${kotlinPackage}.RgbLibException
+import org.json.JSONObject
 
 @ReactModule(name = RgbLibModule.NAME)
 class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context) {
-  // The AAR ships its provenance as an asset; getRuntimeInfo reports it.
+  // The upstream AAR ships no provenance file: getRuntimeInfo reports the
+  // Android pin, which build.gradle resolves strictly and puts in BuildConfig.
   private val store = RgbLibSessionStore {
-    runCatching { context.assets.open("rgb-lib-bfa-version.json").bufferedReader().use { it.readText() } }.getOrNull()
+    JSONObject(mapOf("version" to BuildConfig.RGB_LIB_VERSION, "source_commit" to BuildConfig.RGB_LIB_SOURCE_REVISION)).toString()
   }
   // Per-handle queues, adoption and invalidation live in RgbLibDispatcher.
   private val dispatcher = RgbLibDispatcher(store::execute, this::rejection)
@@ -132,7 +138,7 @@ class RgbLibModule(context: ReactApplicationContext) : NativeRgbLibSpec(context)
 
   private fun rejection(error: Throwable): Pair<String, String?> = when (error) {
     is RgbLibBridgeError -> error.code to error.message
-    is RgbLibException -> rgbLibErrorCode(error) to error.message
+    is RgbLibException -> rgbLibErrorCode(error) to rgbLibMessage(error)
     is UnsatisfiedLinkError -> "NATIVE_BACKEND_UNAVAILABLE" to "RGB Lib native library failed to load; rebuild the app"
     // Do not include request data or credentials in a bridge error.
     else -> "NATIVE_BRIDGE_ERROR" to "RGB Lib native bridge operation failed"

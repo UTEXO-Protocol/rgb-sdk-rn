@@ -90,6 +90,6 @@ export default [
     },
   },
   {
-    ignores: ['node_modules/', 'lib/', 'dist/', 'examples/'],
+    ignores: ['node_modules/', 'lib/', 'dist/', 'examples/', 'android/build/'],
   },
 ];

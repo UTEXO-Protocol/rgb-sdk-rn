@@ -34,9 +34,65 @@ export type {
   WalletUnspent,
   BurnBeginResult,
   RgbLibRnBeginEndFlows,
+  RgbLibRnVssBackupInfo,
+  RgbLibRnOfflineVssBackupInfo,
+  RgbLibRnVssBackupOptions,
+  RgbLibRnExportedContract,
+  RgbLibRnImportContractOptions,
+  WalletRgbLibOnly,
+  RgbLibRnOutOfBandConsignmentOptions,
+  RgbLibRnIssueAssetBfaParams,
+  RgbLibRnPsbtInspection,
+  RgbLibRnWalletDescriptors,
+  RgbLibRnLinkParams,
+  RgbLibRnLinkBeginResult,
 } from './wallet/wallet-api';
-export { WalletBackendError } from './wallet/wallet-errors';
+export type {
+  ConsignmentAssetSchema,
+  ConsignmentBridgeLocation,
+  ConsignmentBundleFilter,
+  ConsignmentData,
+  ConsignmentEvmContract,
+  ConsignmentGenesis,
+  ConsignmentIndexerParams,
+  ConsignmentInput,
+  ConsignmentInspection,
+  ConsignmentOpout,
+  ConsignmentOperation,
+  ConsignmentOutput,
+  ConsignmentRejectList,
+  ConsignmentTaggedValue,
+  ConsignmentTransition,
+  ConsignmentValidatedWitness,
+  ConsignmentValidationFailure,
+  ConsignmentValidationResult,
+  ConsignmentValidationWarning,
+  ConsignmentWitness,
+  ConsignmentWitnessStatus,
+  FillSpvProofsParams,
+  InspectConsignmentOptions,
+  SpvProofFill,
+  ValidateConsignmentParams,
+  ValidatedConsignment,
+} from './wallet/rgb-lib/consignment';
+export {
+  WalletBackendError,
+  WalletSettingMismatch,
+} from './wallet/wallet-errors';
 export type { WalletBackendErrorCode } from './wallet/wallet-errors';
+// Core contract v2 errors and types the engine's API uses (core U1, U3-U5).
+export {
+  InvalidAmountError,
+  InvalidParamsError,
+  findWalletSettingMismatch,
+} from '@utexo/rgb-sdk-core';
+export type {
+  WalletSettingMismatchError,
+  AddressReuseOptions,
+  AmountInput,
+  OnchainSendBeginResult,
+  RefreshFilterStatus,
+} from '@utexo/rgb-sdk-core';
 export {
   DEFAULT_INDEXER_URLS,
   DEFAULT_TRANSPORT_ENDPOINTS,
@@ -244,6 +300,8 @@ export type {
   AssetSchemaName,
   ReceiveAssignmentKind,
   ReceiveParams,
+  RgbLibRnReceiveOptions,
+  RgbLibRnSendOptions,
   OnchainReceiveParams,
   ReadOptions,
   IssueAssetCfaParams,

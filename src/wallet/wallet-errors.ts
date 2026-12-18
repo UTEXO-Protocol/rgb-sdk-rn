@@ -1,5 +1,8 @@
 import { SDKError } from '@utexo/rgb-sdk-core';
-import type { EngineError } from '@utexo/rgb-sdk-core';
+import type {
+  EngineError,
+  WalletSettingMismatchError,
+} from '@utexo/rgb-sdk-core';
 import type { WalletProtocol } from './wallet-api';
 
 export type WalletBackendErrorCode =
@@ -38,6 +41,18 @@ export type WalletBackendErrorCode =
   | 'VSS_ERROR'
   /** The backup is unreadable, of another wallet, or of an unknown version. */
   | 'INVALID_BACKUP'
+  /**
+   * A send whose end failed to post a consignment after its signed TX was
+   * registered: the sender proxy revoked the TX, so this send can never
+   * complete and ending it again is refused. Begin a new send.
+   */
+  | 'SEND_CANCELLED'
+  /**
+   * The wallet or backup was created with another value of a setting rgb-lib
+   * fixes at creation (`reuseAddresses`, `reuseColoredAddresses`): a
+   * {@link WalletSettingMismatch} with `setting`, `expected` and `provided`.
+   */
+  | 'WALLET_SETTING_MISMATCH'
   | 'NATIVE_ERROR';
 
 /**
@@ -61,6 +76,28 @@ export class WalletBackendError extends SDKError implements EngineError {
     this.protocol = protocol;
     Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'WalletBackendError';
+  }
+}
+
+/**
+ * Core's `WalletSettingMismatchError`: rgb-lib's `WalletSettingMismatch`, with
+ * the setting under the engine's option name when it has one. Find it in an
+ * error or its cause chain with core's `findWalletSettingMismatch()`, which
+ * types it as `WalletSettingMismatchError`.
+ */
+export class WalletSettingMismatch extends WalletBackendError {
+  constructor(
+    readonly setting: string,
+    readonly expected: string,
+    readonly provided: string,
+    message: string,
+    operation?: string,
+    protocol?: WalletProtocol,
+    cause?: Error
+  ) {
+    super('WALLET_SETTING_MISMATCH', message, operation, protocol, cause);
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.name = 'WalletSettingMismatch';
   }
 }
 
@@ -123,6 +160,23 @@ export function withOperation(
     error instanceof WalletBackendError && error.cause instanceof Error
       ? error.cause
       : asCause(error);
+  // Its fields are part of the error (core WalletSettingMismatchError).
+  const fields = error as Partial<WalletSettingMismatchError>;
+  if (
+    error.code === 'WALLET_SETTING_MISMATCH' &&
+    typeof fields.setting === 'string' &&
+    typeof fields.expected === 'string' &&
+    typeof fields.provided === 'string'
+  )
+    return new WalletSettingMismatch(
+      fields.setting,
+      fields.expected,
+      fields.provided,
+      error.message,
+      operation,
+      protocol,
+      cause
+    );
   return new WalletBackendError(
     // A code from another copy is kept even if this copy does not list it.
     error.code as WalletBackendErrorCode,

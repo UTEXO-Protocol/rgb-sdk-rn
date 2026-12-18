@@ -20,13 +20,16 @@ import type {
   NativeInvoice,
   NativeBurnBegin,
   NativeOperation,
+  NativeSendBegin,
   NativePendingVanillaTx,
+  NativePsbtInspection,
   NativeReceive,
   NativeTransaction,
   NativeTransfer,
   NativeUnspent,
 } from '../../native/NativeRgbLib';
-import type { AssetMetadata, ListAssets } from '../types';
+import type { AssetBfa, AssetMetadata, ListAssets } from '../types';
+import type { RgbLibRnPsbtInspection } from '../wallet-api';
 import type {
   WalletAssignment,
   WalletInvoiceData,
@@ -34,7 +37,7 @@ import type {
   WalletUnspent,
 } from '../wallet-api';
 import { WalletBackendError } from '../wallet-errors';
-import { safeAmount, safeNumber, u64 } from './amounts';
+import { nativeU64, safeAmount, safeNumber, u64 } from './amounts';
 
 export function known<T extends string>(
   value: string,
@@ -51,7 +54,16 @@ export function known<T extends string>(
   }
   return value as T;
 }
+/** An RGB balance: exact base units. */
 export function balance(value: NativeBalance) {
+  return {
+    settled: nativeU64(value.settled, 'settled'),
+    future: nativeU64(value.future, 'future'),
+    spendable: nativeU64(value.spendable, 'spendable'),
+  };
+}
+/** A BTC balance of one keychain: sats, which fit a safe number. */
+export function satBalance(value: NativeBalance) {
   return {
     settled: safeAmount(value.settled, 'settled'),
     future: safeAmount(value.future, 'future'),
@@ -79,14 +91,7 @@ export function assignment(value: NativeAssignment): WalletAssignment {
         undefined,
         'RGB_L1'
       );
-    const amountBaseUnits = u64(value.amount, 'assignment');
-    return {
-      type,
-      amountBaseUnits,
-      ...(BigInt(amountBaseUnits) <= BigInt(Number.MAX_SAFE_INTEGER) && {
-        amount: Number(amountBaseUnits),
-      }),
-    };
+    return { type, amount: nativeU64(value.amount, 'assignment') };
   }
   if (value.amount !== null)
     throw new WalletBackendError(
@@ -126,11 +131,8 @@ function transferAmount(
   const incoming =
     kind === 'Issuance' || kind === 'ReceiveBlind' || kind === 'ReceiveWitness';
   const got = incoming ? assignments.filter((a) => a.type === 'Fungible') : [];
-  if (got.length)
-    return got.reduce((sum, a) => sum + BigInt(a.amountBaseUnits!), 0n);
-  return requested?.type === 'Fungible'
-    ? BigInt(requested.amountBaseUnits!)
-    : undefined;
+  if (got.length) return got.reduce((sum, a) => sum + a.amount!, 0n);
+  return requested?.type === 'Fungible' ? requested.amount : undefined;
 }
 export function transfer(value: NativeTransfer): WalletTransfer {
   const assignments = value.assignments.map(assignment);
@@ -161,12 +163,7 @@ export function transfer(value: NativeTransfer): WalletTransfer {
     kind,
     requestedAssignment,
     assignments,
-    ...(total !== undefined && {
-      amountBaseUnits: total.toString(),
-      ...(total <= BigInt(Number.MAX_SAFE_INTEGER) && {
-        amount: Number(total),
-      }),
-    }),
+    ...(total !== undefined && { amount: total }),
     txid: value.txid ?? undefined,
     recipientId: value.recipientId ?? undefined,
     receiveUtxo: value.receiveUtxo ?? undefined,
@@ -244,7 +241,7 @@ export function nia(value: NativeAsset): AssetNIA {
   return {
     ...baseAsset(value),
     ticker: required(value.ticker, 'ticker'),
-    issuedSupply: safeAmount(
+    issuedSupply: nativeU64(
       required(value.issuedSupply, 'issuedSupply'),
       'issuedSupply'
     ),
@@ -255,12 +252,12 @@ export function ifa(value: NativeAsset): AssetIfa {
   return {
     ...baseAsset(value),
     ticker: required(value.ticker, 'ticker'),
-    initialSupply: safeAmount(
+    initialSupply: nativeU64(
       required(value.initialSupply, 'initialSupply'),
       'initialSupply'
     ),
-    maxSupply: safeAmount(required(value.maxSupply, 'maxSupply'), 'maxSupply'),
-    knownCirculatingSupply: safeAmount(
+    maxSupply: nativeU64(required(value.maxSupply, 'maxSupply'), 'maxSupply'),
+    knownCirculatingSupply: nativeU64(
       required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
       'knownCirculatingSupply'
     ),
@@ -271,7 +268,7 @@ export function cfa(value: NativeAsset): AssetCFA {
   known(value.schema, ['Cfa'], 'asset schema');
   return {
     ...baseAsset(value),
-    issuedSupply: safeAmount(
+    issuedSupply: nativeU64(
       required(value.issuedSupply, 'issuedSupply'),
       'issuedSupply'
     ),
@@ -302,7 +299,7 @@ export function receivedMint(
     assetId: value.assetId,
     opid: value.opid,
     lockId: value.lockId,
-    amount: u64(value.amount, 'amount'),
+    amount: nativeU64(value.amount, 'amount'),
     beforeBlock: u64(value.beforeBlock, 'beforeBlock'),
     evmChainId: u64(value.evmChainId, 'evmChainId'),
     bridgeContract: value.bridgeContract,
@@ -320,9 +317,12 @@ export function assetMetadata(value: NativeAssetMetadata): AssetMetadata {
     ticker: value.ticker ?? undefined,
     details: value.details ?? undefined,
     timestamp: safeNumber(value.timestamp, 'timestamp'),
-    initialSupply: value.initialSupply,
-    maxSupply: value.maxSupply,
-    knownCirculatingSupply: value.knownCirculatingSupply,
+    initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
+    maxSupply: nativeU64(value.maxSupply, 'maxSupply'),
+    knownCirculatingSupply: nativeU64(
+      value.knownCirculatingSupply,
+      'knownCirculatingSupply'
+    ),
     rejectListUrl: value.rejectListUrl ?? undefined,
     linkedFromContract: value.linkedFromContract ?? undefined,
     linkedToContract: value.linkedToContract ?? undefined,
@@ -336,7 +336,6 @@ export function assets(values: NativeAsset[]): ListAssets {
       ['Nia', 'Ifa', 'Cfa', 'Uda', 'Bfa'] as const,
       'asset schema'
     );
-    const base = baseAsset(value);
     switch (schema) {
       case 'Nia':
         result.nia.push(nia(value));
@@ -348,15 +347,7 @@ export function assets(values: NativeAsset[]): ListAssets {
         result.cfa.push(cfa(value));
         break;
       case 'Bfa':
-        result.bfa.push({
-          ...base,
-          ticker: required(value.ticker, 'ticker'),
-          knownCirculatingSupply: safeAmount(
-            required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
-            'knownCirculatingSupply'
-          ),
-          rejectListUrl: value.rejectListUrl ?? undefined,
-        });
+        result.bfa.push(bfa(value));
         break;
       case 'Uda':
         result.uda.push(uda(value));
@@ -364,6 +355,67 @@ export function assets(values: NativeAsset[]): ListAssets {
     }
   }
   return result;
+}
+export function bfa(value: NativeAsset): AssetBfa {
+  known(value.schema, ['Bfa'], 'asset schema');
+  return {
+    ...baseAsset(value),
+    ticker: required(value.ticker, 'ticker'),
+    ...(value.initialSupply !== null && {
+      initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
+    }),
+    knownCirculatingSupply: nativeU64(
+      required(value.knownCirculatingSupply, 'knownCirculatingSupply'),
+      'knownCirculatingSupply'
+    ),
+    rejectListUrl: value.rejectListUrl ?? undefined,
+  };
+}
+/** A prepared link; rgb-lib names its batch whenever it is not a dry run. */
+export function linkBegin(value: {
+  psbt: string;
+  batchTransferIdx: number | null;
+}) {
+  const batchTransferIdx = value?.batchTransferIdx;
+  if (
+    typeof value?.psbt !== 'string' ||
+    typeof batchTransferIdx !== 'number' ||
+    !Number.isSafeInteger(batchTransferIdx) ||
+    batchTransferIdx < 0
+  ) {
+    throw new WalletBackendError(
+      'INVALID_NATIVE_RESPONSE',
+      'Invalid link begin result',
+      undefined,
+      'RGB_L1'
+    );
+  }
+  return { psbt: value.psbt, batchTransferIdx };
+}
+/** `inspectPsbt()`: amounts in sats fit a safe number. */
+export function psbtInspection(
+  value: NativePsbtInspection
+): RgbLibRnPsbtInspection {
+  return {
+    txid: value.txid,
+    inputs: value.inputs.map((i) => ({
+      outpoint: { txid: i.outpoint.txid, vout: i.outpoint.vout },
+      amountSat: safeAmount(i.amountSat, 'amountSat'),
+      isMine: i.isMine,
+    })),
+    outputs: value.outputs.map((o) => ({
+      address: o.address ?? undefined,
+      scriptPubkeyHex: o.scriptPubkeyHex,
+      amountSat: safeAmount(o.amountSat, 'amountSat'),
+      isOpReturn: o.isOpReturn,
+      isMine: o.isMine,
+    })),
+    totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
+    totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
+    feeSat: safeAmount(value.feeSat, 'feeSat'),
+    signatureCount: value.signatureCount,
+    sizeVbytes: safeAmount(value.sizeVbytes, 'sizeVbytes'),
+  };
 }
 /** Both bridges name a failed transfer `RGB_LIB_<Variant>`, as for rejections. */
 export function refreshFailure(value: { name: string; message: string }) {
@@ -380,6 +432,23 @@ export function refreshFailure(value: { name: string; message: string }) {
     );
   }
   return { name: value.name, message: value.message };
+}
+/** core `OnchainSendBeginResult`: the unsigned PSBT and the transfer it began. */
+export function sendBegin(value: NativeSendBegin) {
+  if (
+    typeof value?.psbt !== 'string' ||
+    value.psbt.length === 0 ||
+    !Number.isSafeInteger(value.batchTransferIdx) ||
+    value.batchTransferIdx < 1
+  ) {
+    throw new WalletBackendError(
+      'INVALID_NATIVE_RESPONSE',
+      'Invalid send begin result',
+      undefined,
+      'RGB_L1'
+    );
+  }
+  return { psbt: value.psbt, batchTransferIdx: value.batchTransferIdx };
 }
 /** Public result of a broadcast operation; the native entropy stays internal. */
 export function operation(value: NativeOperation) {
@@ -428,13 +497,16 @@ export function pendingVanillaTx(
     ),
   };
 }
+/** `address` is left out when absent (a blind receive), as in rgb-sdk-web. */
 export function receive(value: NativeReceive) {
+  const { address, ...rest } = value;
   return {
-    ...value,
+    ...rest,
     expirationTimestamp: safeAmount(
       value.expirationTimestamp,
       'expirationTimestamp'
     ),
+    ...(address === null || address === undefined ? {} : { address }),
   };
 }
 export function invoice(

@@ -1,6 +1,11 @@
 import { isEngineError } from '@utexo/rgb-sdk-core';
 import type { EngineError } from '@utexo/rgb-sdk-core';
-import { asCause, WalletBackendError, withOperation } from '../wallet-errors';
+import {
+  asCause,
+  WalletBackendError,
+  WalletSettingMismatch,
+  withOperation,
+} from '../wallet-errors';
 import type { WalletBackendErrorCode } from '../wallet-errors';
 import type { Spec } from '../../native/NativeRgbLib';
 
@@ -12,6 +17,8 @@ const BRIDGE_CODES: readonly WalletBackendErrorCode[] = [
   'WALLET_NOT_INITIALIZED',
   'WALLET_DISPOSED',
   'INVALID_CONFIG',
+  // A send argument the bridge refuses (the engine checks these first).
+  'INVALID_PARAMS',
   'INVALID_NATIVE_RESPONSE',
   'WALLET_PROFILE_MISMATCH',
   'WALLET_STORAGE_IN_USE',
@@ -24,6 +31,9 @@ const BRIDGE_CODES: readonly WalletBackendErrorCode[] = [
 function libraryCode(variant: string): WalletBackendErrorCode {
   if (variant === 'AssetNotFound') return 'ASSET_NOT_FOUND';
   if (variant === 'WatchOnly') return 'UNSUPPORTED_CAPABILITY';
+  // The send was revoked on the sender proxy and can never complete: the app
+  // must begin a new one, so it needs its own code (as rgb-sdk-web).
+  if (variant === 'SendCancelled') return 'SEND_CANCELLED';
   if (variant.startsWith('Invalid')) return 'INVALID_PARAMS';
   if (variant.startsWith('Insufficient')) return 'INSUFFICIENT_FUNDS';
   return 'NATIVE_ERROR';
@@ -48,6 +58,12 @@ export function isCannotEndTransfer(error: unknown): boolean {
   return cause?.code === 'RGB_LIB_CannotEndTransfer';
 }
 
+/** rgb-lib refused to end a send its own earlier end cancelled. */
+export function isSendCancelled(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
+  return cause?.code === 'RGB_LIB_SendCancelled';
+}
+
 /**
  * The bridge code of a native rejection that guardNative mapped: an Error
  * from the bridge carries `code`, a plain rejection is wrapped.
@@ -62,10 +78,102 @@ export function nativeRejectionCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** rgb-lib's setting names, under the engine's option names (core U3). */
+const SETTING_NAMES: Readonly<Record<string, string>> = {
+  address_reuse_vanilla: 'reuseAddresses',
+  address_reuse_colored_auto: 'reuseColoredAddresses',
+};
+
+/** A JSON object message of the bridge, or undefined. */
+function jsonMessage(message: unknown): Record<string, unknown> | undefined {
+  if (typeof message !== 'string' || !message.startsWith('{')) return undefined;
+  try {
+    const value: unknown = JSON.parse(message);
+    return typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * rgb-lib's `WalletSettingMismatch`: the bridge sends its fields as a JSON
+ * message. Undefined when the message is not that.
+ */
+function settingMismatch(
+  error: unknown,
+  operation: string
+): WalletSettingMismatch | undefined {
+  const fields = jsonMessage((error as { message?: unknown }).message);
+  const { setting, expected, provided } = fields ?? {};
+  if (
+    typeof setting !== 'string' ||
+    typeof expected !== 'string' ||
+    typeof provided !== 'string'
+  )
+    return undefined;
+  const name = SETTING_NAMES[setting] ?? setting;
+  // Only the address reuse options adopt the wallet's value when omitted.
+  const hint =
+    SETTING_NAMES[setting] === undefined
+      ? ''
+      : `; omit ${name} to open it with the wallet's own value`;
+  return new WalletSettingMismatch(
+    name,
+    expected,
+    provided,
+    `This wallet was created with ${name} ${expected}, and ${provided} was passed${hint}`,
+    operation,
+    'RGB_L1',
+    asCause(error)
+  );
+}
+
+/**
+ * Native `RESTORE_ROLLED_BACK`: the restored wallet did not open and the
+ * previous one is back. Its code stays on the cause (see
+ * nativeRejectionCode); the reason the restored wallet did not open is the
+ * cause's own cause, mapped like any rejection.
+ */
+export class RestoreRolledBack extends Error {
+  readonly code = 'RESTORE_ROLLED_BACK';
+  constructor(message: string, cause: EngineError | undefined) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'RestoreRolledBack';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+function rolledBack(error: unknown, operation: string): EngineError {
+  const parsed = jsonMessage((error as { message?: unknown }).message);
+  const message =
+    typeof parsed?.message === 'string'
+      ? parsed.message
+      : 'The restored wallet does not open; the previous wallet was put back';
+  const reason =
+    typeof parsed?.cause === 'object' && parsed.cause !== null
+      ? toBackendError(parsed.cause, operation)
+      : undefined;
+  return new WalletBackendError(
+    'NATIVE_ERROR',
+    message,
+    operation,
+    'RGB_L1',
+    new RestoreRolledBack(message, reason)
+  );
+}
+
 /** Platform rejections never reach callers; only WalletBackendError does. */
 export function toBackendError(error: unknown, operation: string): EngineError {
   if (isEngineError(error)) return error;
   const native = error as { code?: unknown; message?: unknown } | null;
+  if (native?.code === 'RGB_LIB_WalletSettingMismatch') {
+    const mismatch = settingMismatch(error, operation);
+    if (mismatch) return mismatch;
+  }
+  if (native?.code === 'RESTORE_ROLLED_BACK')
+    return rolledBack(error, operation);
   if (native?.code === 'RGB_LIB_WatchOnly') {
     return new WalletBackendError(
       'UNSUPPORTED_CAPABILITY',

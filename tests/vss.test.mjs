@@ -22,8 +22,11 @@ import {
   uploadBackup,
 } from '../lib/module/wallet/vss/state.js';
 import {
-  deriveVssBackupPassword,
+  deriveLegacyVssBackupPassword,
+  deriveVssSecrets,
+  legacyVssSecrets,
   rnVssStoreId,
+  vssSecretsFromMnemonic,
 } from '../lib/module/wallet/vss/keys.js';
 import { encodeBase64 } from '../lib/module/wallet/rgb-lib/base64.js';
 import { RgbLibRn } from '../lib/module/wallet/rgb-lib/rgb-lib-rn.js';
@@ -33,7 +36,11 @@ import {
   RGB_LIB_BRIDGE_VERSION,
   resolveVss,
 } from '../lib/module/wallet/rgb-lib/config.js';
-import { deriveVssSigningKeyFromMnemonic } from '@utexo/rgb-sdk-core';
+import {
+  deriveVssSigningKeyFromMnemonic,
+  findWalletSettingMismatch,
+} from '@utexo/rgb-sdk-core';
+import { createHmac, pbkdf2Sync } from 'node:crypto';
 import { HDKey } from '@scure/bip32';
 
 const TESTNET = { private: 0x04358394, public: 0x043587cf };
@@ -109,7 +116,7 @@ const intField = (field, n) => [...varintBytes(field << 3), ...varintBytes(n)];
  * every write and delete must name the current version, and a putObjects
  * call applies all of its items or none. Checks the SigsAuth token.
  */
-function vssServer() {
+function vssServer({ perUser = false } = {}) {
   const stores = new Map();
   const requests = [];
   const server = {
@@ -150,10 +157,11 @@ function vssServer() {
       requests.push(endpoint);
       const fields = readFields(body);
       const storeId = text(fields.find(([f]) => f === 1)[1]);
-      const store = server.store(storeId);
+      // vss-server keeps each signing key's data apart.
+      const name = perUser ? `${toHex(pubkey)}:${storeId}` : storeId;
       if (endpoint === 'getObject') {
         const key = text(fields.find(([f]) => f === 2)[1]);
-        const kv = store.get(key);
+        const kv = stores.get(name)?.get(key);
         if (!kv) return server.error(4, `no key ${key}`);
         return {
           status: 200,
@@ -169,6 +177,7 @@ function vssServer() {
           ),
         };
       }
+      const store = server.store(name);
       if (endpoint === 'putObjects') {
         if (server.beforePut) await server.beforePut(storeId, fields);
         const puts = fields
@@ -315,11 +324,34 @@ test('derived secrets: store id, a backup password apart from the signing key', 
     rnVssStoreId(FINGERPRINT, 'mainnet', 'taproot'),
     rnVssStoreId(FINGERPRINT, 'mainnet', 'segwit-v0')
   );
-  const password = deriveVssBackupPassword(MNEMONIC);
+  const password = deriveLegacyVssBackupPassword(MNEMONIC);
   assert.match(password, /^[0-9a-f]{64}$/);
   assert.notEqual(password, deriveVssSigningKeyFromMnemonic(MNEMONIC));
-  assert.equal(deriveVssBackupPassword(` ${MNEMONIC} `), password);
-  assert.throws(() => deriveVssBackupPassword('not a mnemonic'));
+  assert.equal(deriveLegacyVssBackupPassword(` ${MNEMONIC} `), password);
+  assert.throws(() => deriveLegacyVssBackupPassword('not a mnemonic'));
+});
+
+test('VSS secrets come from the BIP-39 seed, with the domains of wdk-wallet-rgb', () => {
+  // Computed here with node:crypto, independently of the SDK's code.
+  const seed = pbkdf2Sync(MNEMONIC, 'mnemonic', 2048, 64, 'sha512');
+  const hmacHex = (domain) =>
+    createHmac('sha256', domain).update(seed).digest('hex');
+  const secrets = vssSecretsFromMnemonic(MNEMONIC);
+  assert.equal(toHex(secrets.signingKey), hmacHex('utexo-vss-signing-key-v1'));
+  assert.equal(secrets.password, hmacHex('utexo-vss-backup-password-v1'));
+  assert.deepEqual(deriveVssSecrets(new Uint8Array(seed)), secrets);
+  assert.deepEqual(vssSecretsFromMnemonic(` ${MNEMONIC} `), secrets);
+  assert.throws(() => deriveVssSecrets(new Uint8Array(32)));
+  assert.throws(() => vssSecretsFromMnemonic('not a mnemonic'));
+  // The earlier secrets, from the phrase text, are another identity.
+  const legacy = legacyVssSecrets(MNEMONIC);
+  assert.equal(
+    toHex(legacy.signingKey),
+    deriveVssSigningKeyFromMnemonic(MNEMONIC)
+  );
+  assert.equal(legacy.password, deriveLegacyVssBackupPassword(MNEMONIC));
+  assert.notEqual(toHex(legacy.signingKey), toHex(secrets.signingKey));
+  assert.notEqual(legacy.password, secrets.password);
 });
 
 test('encodeBase64 matches Buffer for every length mod 3', () => {
@@ -566,8 +598,46 @@ test('a damaged state knows no version and reads as a backup due', async () => {
       targets: { [target]: { version: 1, attempts: ['x'] } },
     }),
   ])
-    assert.deepEqual(parseVssState(damaged), { pending: true, targets: {} });
-  assert.deepEqual(parseVssState(null), { pending: false, targets: {} });
+    assert.deepEqual(parseVssState(damaged), {
+      pending: true,
+      revision: 0,
+      lastError: null,
+      targets: {},
+    });
+  for (const damaged of [
+    JSON.stringify({ pending: false, revision: -1, targets: {} }),
+    JSON.stringify({ pending: false, revision: 1.5, targets: {} }),
+    JSON.stringify({ pending: false, lastError: 3, targets: {} }),
+  ])
+    assert.equal(parseVssState(damaged).pending, true);
+  assert.deepEqual(parseVssState(null), {
+    pending: false,
+    revision: 0,
+    lastError: null,
+    targets: {},
+  });
+  // A state written up to 1.0.0-beta.45 has no revision and no error.
+  assert.deepEqual(
+    parseVssState(
+      JSON.stringify({
+        pending: false,
+        targets: { [target]: { version: 2, attempts: [] } },
+      })
+    ),
+    {
+      pending: false,
+      revision: 0,
+      lastError: null,
+      targets: { [target]: { version: 2, attempts: [] } },
+    }
+  );
+  const full = {
+    pending: true,
+    revision: 4,
+    lastError: 'disk full',
+    targets: { [target]: { version: 2, attempts: [] } },
+  };
+  assert.deepEqual(parseVssState(serializeVssState(full)), full);
   const good = restoredVssState(target, 3);
   assert.deepEqual(parseVssState(serializeVssState(good)), good);
 
@@ -692,6 +762,11 @@ test('server errors map to failure kinds', async () => {
 
 // ── RgbLibRn engine ────────────────────────────────────────────────────────
 
+/** As vss-server: each signing key's data apart (stores named `<pubkey>:<id>`). */
+const engineServer = () => vssServer({ perUser: true });
+const storeNames = (server) =>
+  [...server.stores.keys()].map((name) => name.split(':')[1]);
+
 const runtime = {
   version: RGB_LIB_VERSION,
   sourceRevision: RGB_LIB_REVISION,
@@ -744,6 +819,8 @@ function nativeWallet() {
         id: 'identity',
         network: 'regtest',
         masterFingerprint: FINGERPRINT,
+        reuseAddresses: false,
+        reuseColoredAddresses: false,
       };
     },
     async goOnline() {
@@ -754,14 +831,32 @@ function nativeWallet() {
       n.changed = false;
       return Buffer.from(`archive:${n.state}`).toString('base64');
     },
+    /** A file backup: rgb-lib clears its flag as for any backup. */
+    async backup(handle, path, password) {
+      n.calls.push(['backup', handle, path, password]);
+      n.changed = false;
+    },
     async backupInfo() {
       return { required: n.changed, vssState: n.vssState };
     },
     async setVssState(handle, state) {
       n.vssState = state;
     },
-    async restoreBackupBytes(backup, password, dataDir, fingerprint, vssState) {
-      n.calls.push(['restoreBackupBytes', password, dataDir, fingerprint]);
+    async restoreBackupBytes(
+      backup,
+      password,
+      dataDir,
+      fingerprint,
+      vssState,
+      keepReplaced
+    ) {
+      n.calls.push([
+        'restoreBackupBytes',
+        password,
+        dataDir,
+        fingerprint,
+        keepReplaced,
+      ]);
       if (n.restoreError) throw n.restoreError;
       n.previous = { state: n.state, vssState: n.vssState };
       n.vssState = vssState;
@@ -788,7 +883,7 @@ function nativeWallet() {
 function setup({
   params = {},
   keys = MNEMONIC,
-  server = vssServer(),
+  server = engineServer(),
   native = nativeWallet(),
 } = {}) {
   const wallet = new RgbLibRn(
@@ -823,38 +918,32 @@ async function withServer(server, run) {
   }
 }
 
-test('backupToVss uploads the archive under wallet_<fingerprint>_<network>_<witness>_rn with the derived password', async () => {
+test('backupToVss uploads the archive under wallet_<fingerprint>_<network>_<witness>_rn with the seed-derived secrets', async () => {
   const { wallet, native, server } = setup();
   await withServer(server, async () => {
     await wallet.init();
     native.state = 'v1';
     assert.equal(await wallet.backupToVss(), 1);
-    const password = deriveVssBackupPassword(MNEMONIC);
+    const { password, signingKey: seedKey } = vssSecretsFromMnemonic(MNEMONIC);
     assert.deepEqual(
       native.calls.find((c) => c[0] === 'exportBackup'),
       ['exportBackup', 'handle-1', password]
     );
+    // Only the seed key's data: the legacy key was only read.
     assert.deepEqual(
       [...server.stores.keys()],
-      [`wallet_${FINGERPRINT}_regtest_taproot_rn`]
-    );
-    assert.deepEqual(
-      [...server.pubkeys],
       [
-        toHex(
-          secp.getPublicKey(
-            fromHex(deriveVssSigningKeyFromMnemonic(MNEMONIC)),
-            true
-          )
-        ),
+        `${toHex(secp.getPublicKey(seedKey, true))}:wallet_${FINGERPRINT}_regtest_taproot_rn`,
       ]
     );
     assert.equal(await wallet.backupToVss(), 2);
     assert.deepEqual(await wallet.getVssBackupInfo(), {
       backupExists: true,
       serverVersion: 2,
+      knownVersion: 2,
       backupRequired: false,
       lastBackupError: null,
+      legacyBackup: false,
     });
     native.changed = true;
     assert.equal((await wallet.getVssBackupInfo()).backupRequired, true);
@@ -886,7 +975,7 @@ test('a failed upload keeps backupRequired and reports lastBackupError', async (
 });
 
 test('a failed upload is still due after a restart', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const first = setup({ server });
   await withServer(server, async () => {
     await first.wallet.init();
@@ -905,9 +994,13 @@ test('a failed upload is still due after a restart', async () => {
     await restarted.wallet.init();
     const info = await restarted.wallet.getVssBackupInfo();
     assert.equal(info.backupRequired, true);
-    // The error text belonged to the previous session.
-    assert.equal(info.lastBackupError, null);
+    // The error is kept with the wallet, across restarts.
+    assert.match(info.lastBackupError, /disk full/);
     await restarted.wallet.backupToVss();
+    assert.equal(
+      (await restarted.wallet.getVssBackupInfo()).lastBackupError,
+      null
+    );
     assert.equal(parseVssState(first.native.vssState).pending, false);
     assert.equal(
       (await restarted.wallet.getVssBackupInfo()).backupRequired,
@@ -917,7 +1010,7 @@ test('a failed upload is still due after a restart', async () => {
 });
 
 test('a restored wallet that does not open keeps the previous wallet: INVALID_BACKUP', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet, native } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -934,10 +1027,12 @@ test('a restored wallet that does not open keeps the previous wallet: INVALID_BA
         code: 'RESTORE_ROLLED_BACK',
       })
     );
-    await assert.rejects(
-      wallet.restoreFromVss({ overwrite: true }),
-      code('INVALID_BACKUP')
-    );
+    await assert.rejects(wallet.restoreFromVss({ overwrite: true }), (e) => {
+      code('INVALID_BACKUP')(e);
+      // The rollback stays in the cause chain (review R3).
+      assert.equal(e.cause.cause.code, 'RESTORE_ROLLED_BACK');
+      return true;
+    });
     assert.deepEqual(
       native.calls.slice(-4).map((c) => c[0]),
       ['close', 'restoreBackupBytes', 'open', 'open']
@@ -947,6 +1042,50 @@ test('a restored wallet that does not open keeps the previous wallet: INVALID_BA
     assert.equal(native.vssState, before);
     assert.equal((await wallet.getVssBackupInfo()).serverVersion, 2);
     await assert.rejects(wallet.backupToVss(), code('VSS_VERSION_CONFLICT'));
+  });
+});
+
+test('a restore whose wallet has other reuse settings is WALLET_SETTING_MISMATCH and keeps the previous wallet', async () => {
+  const server = engineServer();
+  const { wallet, native } = setup({ server });
+  await withServer(server, async () => {
+    await wallet.init();
+    native.state = 'backed up';
+    await wallet.backupToVss();
+    const before = native.vssState;
+    // Native: the restored wallet refused the given flag, so it rolled back
+    // and sent why (the rgb-lib error) with the rollback.
+    native.openErrors.push(
+      Object.assign(
+        new Error(
+          JSON.stringify({
+            message:
+              'The restored wallet does not open; the previous wallet was put back',
+            cause: {
+              code: 'RGB_LIB_WalletSettingMismatch',
+              message: JSON.stringify({
+                setting: 'address_reuse_colored_auto',
+                expected: 'true',
+                provided: 'false',
+              }),
+            },
+          })
+        ),
+        { code: 'RESTORE_ROLLED_BACK' }
+      )
+    );
+    const error = await wallet
+      .restoreFromVss({ overwrite: true })
+      .catch((e) => e);
+    assert.equal(error.code, 'WALLET_SETTING_MISMATCH');
+    assert.equal(error.operation, 'restoreFromVss');
+    assert.equal(error.setting, 'reuseColoredAddresses');
+    assert.equal(error.expected, 'true');
+    assert.equal(error.provided, 'false');
+    assert.match(error.message, /previous wallet was kept/);
+    assert.equal(findWalletSettingMismatch(error), error);
+    // The previous wallet is open again, with its own VSS state.
+    assert.equal(native.vssState, before);
   });
 });
 
@@ -966,7 +1105,7 @@ test('init opens the previous wallet after a restore the app was killed in', asy
 });
 
 test('a new install without a restore cannot replace the backup', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const deviceA = setup({ server });
   await withServer(server, async () => {
     await deviceA.wallet.init();
@@ -992,7 +1131,7 @@ test('a new install without a restore cannot replace the backup', async () => {
 });
 
 test('the known version survives a restart', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const first = setup({ server });
   await withServer(server, async () => {
     await first.wallet.init();
@@ -1005,7 +1144,7 @@ test('the known version survives a restart', async () => {
 });
 
 test('a wallet restored from a local file has no known version: it conflicts', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const deviceA = setup({ server });
   await withServer(server, async () => {
     await deviceA.wallet.init();
@@ -1023,7 +1162,7 @@ test('a wallet restored from a local file has no known version: it conflicts', a
 });
 
 test('a wallet closed right after the upload recognizes it later', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet, native } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -1042,7 +1181,7 @@ test('a wallet closed right after the upload recognizes it later', async () => {
 });
 
 test('restoreFromVss on a fresh install restores the backup and reopens the wallet', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const deviceA = setup({ server });
   await withServer(server, async () => {
     await deviceA.wallet.init();
@@ -1059,9 +1198,11 @@ test('restoreFromVss on a fresh install restores the backup and reopens the wall
       deviceB.native.calls.find((c) => c[0] === 'restoreBackupBytes'),
       [
         'restoreBackupBytes',
-        deriveVssBackupPassword(MNEMONIC),
+        vssSecretsFromMnemonic(MNEMONIC).password,
         STORAGE,
         FINGERPRINT,
+        // The empty wallet of a new device is not kept.
+        false,
       ]
     );
     // The reopened wallet works, connects, and may replace the backup.
@@ -1077,7 +1218,7 @@ test('restoreFromVss on a fresh install restores the backup and reopens the wall
 });
 
 test('restoreFromVss refuses local data without overwrite, and replaces it with it', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet, native } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -1092,11 +1233,16 @@ test('restoreFromVss refuses local data without overwrite, and replaces it with 
     assert.equal(native.state, 'newer local state');
     await wallet.restoreFromVss({ overwrite: true });
     assert.equal(native.state, 'backed up');
+    // The replaced wallet had data: native keeps it aside.
+    assert.equal(
+      native.calls.findLast((c) => c[0] === 'restoreBackupBytes')[4],
+      true
+    );
   });
 });
 
 test('restoreFromVss runs only before the wallet connects', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet } = setup({ server });
   await withServer(server, async () => {
     await assert.rejects(
@@ -1110,7 +1256,7 @@ test('restoreFromVss runs only before the wallet connects', async () => {
 });
 
 test('a failed native restore reopens the previous wallet and reports INVALID_BACKUP', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet, native } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -1134,7 +1280,7 @@ test('a failed native restore reopens the previous wallet and reports INVALID_BA
 });
 
 test('VSS errors are public engine errors', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -1144,7 +1290,7 @@ test('VSS errors are public engine errors', async () => {
       {
         serverUrl: 'http://vss.test/vss',
         storeId: `wallet_${FINGERPRINT}_regtest_taproot_rn`,
-        signingKey: fromHex(deriveVssSigningKeyFromMnemonic(MNEMONIC)),
+        signingKey: vssSecretsFromMnemonic(MNEMONIC).signingKey,
         fingerprint: FINGERPRINT,
         network: 'regtest',
       },
@@ -1286,9 +1432,9 @@ test('VSS options are checked at construction, without secrets in messages', () 
 });
 
 test('an explicit vss config sets the server, store and signing key', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const key = 'cd'.repeat(32);
-  const { wallet } = setup({
+  const { wallet, native } = setup({
     server,
     params: {
       vssUrl: undefined,
@@ -1302,10 +1448,15 @@ test('an explicit vss config sets the server, store and signing key', async () =
   await withServer(server, async () => {
     await wallet.init();
     await wallet.backupToVss();
-    assert.deepEqual([...server.stores.keys()], ['custom']);
+    assert.deepEqual(storeNames(server), ['custom']);
     assert.deepEqual(
       [...server.pubkeys],
       [toHex(secp.getPublicKey(fromHex(key), true))]
+    );
+    // The archive password stays the one of the mnemonic text, as before.
+    assert.equal(
+      native.calls.find((c) => c[0] === 'exportBackup')[2],
+      deriveLegacyVssBackupPassword(MNEMONIC)
     );
   });
 });
@@ -1338,7 +1489,7 @@ test('a watch-only wallet cannot back up or restore', async () => {
 });
 
 test('backups of one wallet run one at a time', async () => {
-  const server = vssServer();
+  const server = engineServer();
   const { wallet } = setup({ server });
   await withServer(server, async () => {
     await wallet.init();
@@ -1348,5 +1499,319 @@ test('backups of one wallet run one at a time', async () => {
       wallet.backupToVss(),
     ]);
     assert.deepEqual(versions, [1, 2, 3]);
+  });
+});
+
+// ── Alignment with wdk-wallet-rgb ──────────────────────────────────────────
+
+const ENGINE_STORE = `wallet_${FINGERPRINT}_regtest_taproot_rn`;
+/** A client of the engine's store, with the given signing key. */
+const engineClient = (server, signingKey) =>
+  new VssBackupClient(
+    {
+      serverUrl: 'http://vss.test/vss',
+      storeId: ENGINE_STORE,
+      signingKey,
+      fingerprint: FINGERPRINT,
+      network: 'regtest',
+    },
+    { transport: server.transport }
+  );
+/** A backup as up to 1.0.0-beta.45 made it: the key from the phrase text. */
+async function writeLegacyBackup(server, state, expected) {
+  const old = engineClient(server, legacyVssSecrets(MNEMONIC).signingKey);
+  return old.write(
+    encodeBackupBlob(
+      new TextEncoder().encode(`archive:${state}`),
+      FINGERPRINT,
+      old.signingKey
+    ).bytes,
+    expected
+  );
+}
+
+test('file backups mark the VSS upload due', async () => {
+  for (const [name, backup] of [
+    [
+      'createBackup',
+      (w) => w.createBackup({ backupPath: '/b', password: 'p' }),
+    ],
+    [
+      'exportBackupToFile',
+      (w) => w.exportBackupToFile({ filePath: '/b', password: 'p' }),
+    ],
+    ['exportBackup', (w) => w.exportBackup({ password: 'p' })],
+  ]) {
+    const { wallet, native, server } = setup();
+    await withServer(server, async () => {
+      await wallet.init();
+      await wallet.backupToVss();
+      const uploaded = parseVssState(native.vssState);
+      // Nothing changed: the file backup leaves the state as it is.
+      await backup(wallet);
+      assert.equal(native.vssState, serializeVssState(uploaded), name);
+      native.changed = true;
+      await backup(wallet);
+      // rgb-lib's flag is cleared, the mark is not.
+      assert.equal(native.changed, false);
+      const marked = parseVssState(native.vssState);
+      assert.equal(marked.pending, true, name);
+      assert.equal(marked.revision, uploaded.revision + 1, name);
+      assert.equal((await wallet.getVssBackupInfo()).backupRequired, true);
+      await wallet.backupToVss();
+      assert.equal((await wallet.getVssBackupInfo()).backupRequired, false);
+    });
+  }
+});
+
+test('a file backup with VSS off writes no VSS state', async () => {
+  const native = nativeWallet();
+  const wallet = new RgbLibRn(
+    { network: 'regtest', storageDirPath: STORAGE, ...online },
+    MNEMONIC,
+    () => native
+  );
+  await wallet.init();
+  await wallet.exportBackup({ password: 'p' });
+  assert.equal(native.vssState, null);
+});
+
+test('a file backup during an upload keeps the upload due', async () => {
+  const { wallet, native, server } = setup();
+  await withServer(server, async () => {
+    await wallet.init();
+    let once = true;
+    server.beforePut = async () => {
+      if (!once) return;
+      once = false;
+      native.changed = true;
+      await wallet.exportBackup({ password: 'p' });
+    };
+    assert.equal(await wallet.backupToVss(), 1);
+    const state = parseVssState(native.vssState);
+    assert.equal(state.pending, true);
+    assert.equal(native.changed, false);
+    const info = await wallet.getVssBackupInfo();
+    assert.equal(info.knownVersion, 1);
+    assert.equal(info.backupRequired, true);
+    assert.equal(await wallet.backupToVss(), 2);
+    assert.equal((await wallet.getVssBackupInfo()).backupRequired, false);
+  });
+});
+
+test('getVssBackupInfo: backupRequired, knownVersion and offline', async () => {
+  const server = engineServer();
+  const { wallet, native } = setup({ server });
+  await withServer(server, async () => {
+    await wallet.init();
+    native.changed = false;
+    // The server has no copy: due, whatever rgb-lib's flag says.
+    assert.deepEqual(await wallet.getVssBackupInfo(), {
+      backupExists: false,
+      serverVersion: null,
+      knownVersion: null,
+      backupRequired: true,
+      lastBackupError: null,
+      legacyBackup: false,
+    });
+    await wallet.backupToVss();
+    assert.equal((await wallet.getVssBackupInfo()).backupRequired, false);
+    // Another install moves the server on: due, and it would conflict.
+    const other = setup({ server });
+    await other.wallet.init();
+    await other.wallet.restoreFromVss();
+    await other.wallet.backupToVss();
+    const info = await wallet.getVssBackupInfo();
+    assert.equal(info.serverVersion, 2);
+    assert.equal(info.knownVersion, 1);
+    assert.equal(info.backupRequired, true);
+    // Offline: the local part only, without a request.
+    const requests = server.requests.length;
+    assert.deepEqual(await wallet.getVssBackupInfo({ offline: true }), {
+      backupExists: null,
+      serverVersion: null,
+      knownVersion: 1,
+      backupRequired: false,
+      lastBackupError: null,
+    });
+    native.changed = true;
+    assert.equal(
+      (await wallet.getVssBackupInfo({ offline: true })).backupRequired,
+      true
+    );
+    assert.equal(server.requests.length, requests);
+    for (const options of [null, 1, { offline: 'yes' }])
+      await assert.rejects(
+        wallet.getVssBackupInfo(options),
+        code('INVALID_PARAMS')
+      );
+  });
+});
+
+test('backupToVss({ replaceVersion }) replaces the server version the user chose', async () => {
+  const server = engineServer();
+  const deviceA = setup({ server });
+  await withServer(server, async () => {
+    await deviceA.wallet.init();
+    deviceA.native.state = 'server state';
+    await deviceA.wallet.backupToVss();
+    await deviceA.wallet.backupToVss();
+    // A wallet restored from a file: it knows no server version.
+    const fromFile = setup({ server });
+    fromFile.native.state = 'local state';
+    await fromFile.wallet.init();
+    const requests = server.requests.length;
+    for (const replaceVersion of [0, -1, 1.5, '2', NaN, 2 ** 53, null])
+      await assert.rejects(
+        fromFile.wallet.backupToVss({ replaceVersion }),
+        code('INVALID_PARAMS')
+      );
+    await assert.rejects(
+      fromFile.wallet.backupToVss(5),
+      code('INVALID_PARAMS')
+    );
+    assert.equal(server.requests.length, requests);
+    await assert.rejects(
+      fromFile.wallet.backupToVss(),
+      code('VSS_VERSION_CONFLICT')
+    );
+    const { serverVersion } = await fromFile.wallet.getVssBackupInfo();
+    assert.equal(serverVersion, 2);
+    // Not the server's version: still a conflict, the server copy stays.
+    await assert.rejects(
+      fromFile.wallet.backupToVss({ replaceVersion: 1 }),
+      code('VSS_VERSION_CONFLICT')
+    );
+    assert.equal(
+      await fromFile.wallet.backupToVss({ replaceVersion: serverVersion }),
+      3
+    );
+    const info = await fromFile.wallet.getVssBackupInfo();
+    assert.equal(info.knownVersion, 3);
+    assert.equal(info.backupRequired, false);
+    assert.equal(info.lastBackupError, null);
+    // The device it replaced is now the one behind.
+    await assert.rejects(
+      deviceA.wallet.backupToVss(),
+      code('VSS_VERSION_CONFLICT')
+    );
+  });
+});
+
+test('a legacy (phrase-key) backup restores, then the wallet moves to the seed key', async () => {
+  const server = engineServer();
+  await writeLegacyBackup(server, 'old state', undefined);
+  const { wallet, native } = setup({ server });
+  await withServer(server, async () => {
+    await wallet.init();
+    assert.deepEqual(await wallet.getVssBackupInfo(), {
+      backupExists: true,
+      serverVersion: 1,
+      knownVersion: null,
+      backupRequired: true,
+      lastBackupError: null,
+      legacyBackup: true,
+    });
+    // Held: a seed-key backup would hide the old one from restores.
+    await assert.rejects(wallet.backupToVss(), (e) => {
+      assert.equal(e.code, 'VSS_VERSION_CONFLICT');
+      assert.match(e.message, /mnemonic-derived key/);
+      return true;
+    });
+    assert.equal(server.stores.size, 1);
+    assert.match(
+      (await wallet.getVssBackupInfo()).lastBackupError,
+      /mnemonic-derived key/
+    );
+
+    await wallet.restoreFromVss();
+    assert.equal(native.state, 'old state');
+    assert.equal(
+      native.calls.find((c) => c[0] === 'restoreBackupBytes')[1],
+      legacyVssSecrets(MNEMONIC).password
+    );
+    const restored = await wallet.getVssBackupInfo();
+    assert.equal(restored.legacyBackup, true);
+    assert.equal(restored.knownVersion, 1);
+    assert.equal(restored.lastBackupError, null);
+
+    native.state = 'new state';
+    assert.equal(await wallet.backupToVss(), 1);
+    assert.deepEqual(await wallet.getVssBackupInfo(), {
+      backupExists: true,
+      serverVersion: 1,
+      knownVersion: 1,
+      backupRequired: false,
+      lastBackupError: null,
+      legacyBackup: false,
+    });
+
+    // A new device restores the seed-key backup, not the old one.
+    const deviceB = setup({ server });
+    await deviceB.wallet.init();
+    await deviceB.wallet.restoreFromVss();
+    assert.equal(deviceB.native.state, 'new state');
+    assert.equal(
+      deviceB.native.calls.find((c) => c[0] === 'restoreBackupBytes')[1],
+      vssSecretsFromMnemonic(MNEMONIC).password
+    );
+  });
+});
+
+test('a wallet that made the last legacy backup moves to the seed key at once', async () => {
+  const server = engineServer();
+  const version = await writeLegacyBackup(server, 'state', undefined);
+  const legacyTarget = engineClient(
+    server,
+    legacyVssSecrets(MNEMONIC).signingKey
+  ).target;
+  const { wallet, native } = setup({ server });
+  // As the state of a wallet that uploaded it with 1.0.0-beta.45.
+  native.vssState = serializeVssState(restoredVssState(legacyTarget, version));
+  await withServer(server, async () => {
+    await wallet.init();
+    assert.equal((await wallet.getVssBackupInfo()).knownVersion, version);
+    assert.equal(await wallet.backupToVss(), 1);
+  });
+});
+
+test('a legacy backup another install moved on holds the first seed-key upload', async () => {
+  const server = engineServer();
+  const version = await writeLegacyBackup(server, 'state', undefined);
+  await writeLegacyBackup(server, 'newer', version);
+  const legacyTarget = engineClient(
+    server,
+    legacyVssSecrets(MNEMONIC).signingKey
+  ).target;
+  const { wallet, native } = setup({ server });
+  native.vssState = serializeVssState(restoredVssState(legacyTarget, version));
+  await withServer(server, async () => {
+    await wallet.init();
+    await assert.rejects(wallet.backupToVss(), (e) => {
+      assert.equal(e.code, 'VSS_VERSION_CONFLICT');
+      assert.match(e.message, /mnemonic-derived key/);
+      return true;
+    });
+    await wallet.restoreFromVss({ overwrite: true });
+    assert.equal(native.state, 'newer');
+    assert.equal(await wallet.backupToVss(), 1);
+  });
+});
+
+test('replaceVersion releases the legacy hold, as the user decides', async () => {
+  const server = engineServer();
+  await writeLegacyBackup(server, 'old state', undefined);
+  const { wallet } = setup({ server });
+  await withServer(server, async () => {
+    await wallet.init();
+    const { serverVersion, legacyBackup } = await wallet.getVssBackupInfo();
+    assert.equal(legacyBackup, true);
+    assert.equal(
+      await wallet.backupToVss({ replaceVersion: serverVersion }),
+      1
+    );
+    const info = await wallet.getVssBackupInfo();
+    assert.equal(info.legacyBackup, false);
+    assert.equal(info.backupRequired, false);
   });
 });

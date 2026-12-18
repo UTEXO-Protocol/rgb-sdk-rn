@@ -30,6 +30,54 @@ func rgbDto(_ v: RGBLib.Assignment) -> [String: Any] {
   @unknown default: return ["type":rgbEnum(v),"amount":NSNull()]
   }
 }
+// rgb-lib's enums with data: { type, ... } objects, every field present.
+func rgbDto(_ v: RGBLib.TransitionGlobal) -> [String: Any] {
+  switch v {
+  case .issuedSupply(let n): return ["type":"IssuedSupply","value":String(n)]
+  case .burnedAsset(let n): return ["type":"BurnedAsset","value":String(n)]
+  case .burnedInflation(let n): return ["type":"BurnedInflation","value":String(n)]
+  case .burnReason(let reason): return ["type":"BurnReason","value":reason]
+  case .linkedToContract(let id): return ["type":"LinkedToContract","value":id]
+  @unknown default: return ["type":rgbEnum(v),"value":NSNull()]
+  }
+}
+func rgbDto(_ v: RGBLib.TransitionMetadata) -> [String: Any] {
+  switch v {
+  case .allowedInflation(let n): return ["type":"AllowedInflation","value":String(n)]
+  case .beforeBlock(let n): return ["type":"BeforeBlock","value":String(n)]
+  @unknown default: return ["type":rgbEnum(v),"value":NSNull()]
+  }
+}
+func rgbDto(_ v: RGBLib.RgbBridgeLocationInfo) -> [String: Any] {
+  switch v {
+  case .evm(let contract): return ["type":"Evm","url":NSNull(),"contract":rgbDto(contract)]
+  @unknown default: return ["type":rgbEnum(v),"url":NSNull(),"contract":NSNull()]
+  }
+}
+func rgbDto(_ v: RGBLib.RgbRejectListInfo) -> [String: Any] {
+  switch v {
+  case .url(let url): return ["type":"Url","url":url,"contract":NSNull()]
+  case .evm(let contract): return ["type":"Evm","url":NSNull(),"contract":rgbDto(contract)]
+  @unknown default: return ["type":rgbEnum(v),"url":NSNull(),"contract":NSNull()]
+  }
+}
+func rgbDto(_ v: RGBLib.WitnessValidationStatus) -> [String: Any] {
+  switch v {
+  case .mined(let height, let timestamp, let blockHash): return ["type":"Mined","height":NSNumber(value:height),"timestamp":String(timestamp),"blockHash":blockHash.map { $0 as Any } ?? NSNull()]
+  case .tentative: return ["type":"Tentative","height":NSNull(),"timestamp":NSNull(),"blockHash":NSNull()]
+  case .ignored: return ["type":"Ignored","height":NSNull(),"timestamp":NSNull(),"blockHash":NSNull()]
+  case .archived: return ["type":"Archived","height":NSNull(),"timestamp":NSNull(),"blockHash":NSNull()]
+  @unknown default: return ["type":rgbEnum(v),"height":NSNull(),"timestamp":NSNull(),"blockHash":NSNull()]
+  }
+}
+func rgbDto(_ v: RGBLib.ValidationWarning) -> [String: Any] {
+  switch v {
+  case .unsafeHistory(let txids): return ["type":"UnsafeHistory","txids":txids,"bundleId":NSNull(),"txid":NSNull(),"details":NSNull()]
+  case .invalidSpvProof(let bundleId, let txid): return ["type":"InvalidSpvProof","txids":[String](),"bundleId":bundleId,"txid":txid,"details":NSNull()]
+  case .other(let details): return ["type":"Other","txids":[String](),"bundleId":NSNull(),"txid":NSNull(),"details":details]
+  @unknown default: return ["type":rgbEnum(v),"txids":[String](),"bundleId":NSNull(),"txid":NSNull(),"details":NSNull()]
+  }
+}
 func rgbDto(_ v: RGBLib.Balance) -> [String: Any] {
   var result: [String: Any] = [
     "settled": String(v.settled),
@@ -67,6 +115,7 @@ func rgbDto(_ v: RGBLib.ReceiveData) -> [String: Any] {
     "expirationTimestamp": String(v.expirationTimestamp),
     "batchTransferIdx": NSNumber(value: v.batchTransferIdx),
     "publicKey": v.publicKey,
+    "address": v.address.map { $0 as Any } ?? NSNull(),
   ]
   return result
 }
@@ -181,7 +230,7 @@ func rgbDto(_ v: RGBLib.Metadata) -> [String: Any] {
     "precision": NSNumber(value: v.precision),
     "ticker": v.ticker.map { $0 as Any } ?? NSNull(),
     "details": v.details.map { $0 as Any } ?? NSNull(),
-    "rejectListUrl": v.rejectListUrl.map { $0 as Any } ?? NSNull(),
+    "rejectListUrl": { if case .url(let url)? = v.rejectList { return url as Any }; return NSNull() }(),
     "linkedFromContract": v.linkedFromContract.map { $0 as Any } ?? NSNull(),
     "linkedToContract": v.linkedToContract.map { $0 as Any } ?? NSNull(),
   ]
@@ -212,6 +261,188 @@ func rgbDto(_ v: RGBLib.InvoiceData) -> [String: Any] {
   ]
   result["network"] = rgbNetwork(v.network)
   result["unknownQueryParams"] = v.unknownQueryParams.sorted { $0.key < $1.key }.map { ["key":$0.key, "value":$0.value] }
+  return result
+}
+func rgbDto(_ v: RGBLib.PsbtInputInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "outpoint": rgbDto(v.outpoint),
+    "amountSat": String(v.amountSat),
+    "isMine": v.isMine,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.PsbtOutputInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "address": v.address.map { $0 as Any } ?? NSNull(),
+    "scriptPubkeyHex": v.scriptPubkeyHex,
+    "amountSat": String(v.amountSat),
+    "isOpReturn": v.isOpReturn,
+    "isMine": v.isMine,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.PsbtInspection) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid,
+    "inputs": v.inputs.map { rgbDto($0) },
+    "outputs": v.outputs.map { rgbDto($0) },
+    "totalInputSat": String(v.totalInputSat),
+    "totalOutputSat": String(v.totalOutputSat),
+    "feeSat": String(v.feeSat),
+    "signatureCount": NSNumber(value: v.signatureCount),
+    "sizeVbytes": String(v.sizeVbytes),
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.WalletDescriptors) -> [String: Any] {
+  var result: [String: Any] = [
+    "colored": v.colored,
+    "vanilla": v.vanilla,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.WitnessWithoutProof) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid,
+    "details": v.details,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.SpvProofFill) -> [String: Any] {
+  var result: [String: Any] = [
+    "withoutProof": v.withoutProof.map { rgbDto($0) },
+    "rewritten": v.rewritten,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.Opout) -> [String: Any] {
+  var result: [String: Any] = [
+    "opid": v.opid,
+    "assignmentType": rgbEnum(v.assignmentType),
+    "index": NSNumber(value: v.index),
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbInputInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "opout": rgbDto(v.opout),
+    "vin": v.vin.map { NSNumber(value: $0) as Any } ?? NSNull(),
+    "assignment": v.assignment.map { rgbDto($0) as Any } ?? NSNull(),
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbOutputInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid.map { $0 as Any } ?? NSNull(),
+    "vout": v.vout.map { NSNumber(value: $0) as Any } ?? NSNull(),
+    "blinding": v.blinding.map { String($0) as Any } ?? NSNull(),
+    "assignment": rgbDto(v.assignment),
+    "isConcealed": v.isConcealed,
+    "recipientId": v.recipientId.map { $0 as Any } ?? NSNull(),
+    "isTerminal": v.isTerminal.map { $0 as Any } ?? NSNull(),
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbTransitionInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "type": rgbEnum(v.type),
+    "opid": v.opid,
+    "inputs": v.inputs.map { rgbDto($0) },
+    "outputs": v.outputs.map { rgbDto($0) },
+    "globals": v.globals.map { rgbDto($0) },
+    "metadata": v.metadata.map { rgbDto($0) },
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbOperationInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "assetId": v.assetId,
+    "committedTransitionCount": NSNumber(value: v.committedTransitionCount),
+    "committedInputCount": NSNumber(value: v.committedInputCount),
+    "transitions": v.transitions.map { rgbDto($0) },
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbInspection) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid,
+    "closeMethod": rgbEnum(v.closeMethod),
+    "commitmentHex": v.commitmentHex,
+    "operations": v.operations.map { rgbDto($0) },
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbMediaInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "digest": v.digest,
+    "mime": v.mime,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbEvmContractInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "chainId": String(v.chainId),
+    "address": v.address,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.RgbGenesisInfo) -> [String: Any] {
+  var result: [String: Any] = [
+    "chainNet": v.chainNet,
+    "timestamp": String(v.timestamp),
+    "issuer": v.issuer,
+    "name": v.name,
+    "ticker": v.ticker.map { $0 as Any } ?? NSNull(),
+    "details": v.details.map { $0 as Any } ?? NSNull(),
+    "precision": NSNumber(value: v.precision),
+    "issuedSupply": v.issuedSupply.map { String($0) as Any } ?? NSNull(),
+    "maxSupply": v.maxSupply.map { String($0) as Any } ?? NSNull(),
+    "linkedFromContract": v.linkedFromContract.map { $0 as Any } ?? NSNull(),
+    "bridgeLocation": v.bridgeLocation.map { rgbDto($0) as Any } ?? NSNull(),
+    "rejectList": v.rejectList.map { rgbDto($0) as Any } ?? NSNull(),
+    "media": v.media.map { rgbDto($0) },
+    "outputs": v.outputs.map { rgbDto($0) },
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.ConsignmentInspection) -> [String: Any] {
+  var result: [String: Any] = [
+    "consignmentId": v.consignmentId,
+    "version": NSNumber(value: v.version),
+    "isTransfer": v.isTransfer,
+    "assetId": v.assetId,
+    "assetSchema": rgbEnum(v.assetSchema),
+    "genesis": rgbDto(v.genesis),
+    "witnesses": v.witnesses.map { rgbDto($0) },
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.ValidatedWitness) -> [String: Any] {
+  var result: [String: Any] = [
+    "txid": v.txid,
+    "status": rgbDto(v.status),
+    "fromConsignment": v.fromConsignment,
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.ConsignmentValidation) -> [String: Any] {
+  var result: [String: Any] = [
+    "consignmentId": v.consignmentId,
+    "isTransfer": v.isTransfer,
+    "assetId": v.assetId,
+    "assetSchema": rgbEnum(v.assetSchema),
+    "safeHeight": v.safeHeight.map { NSNumber(value: $0) as Any } ?? NSNull(),
+    "witnesses": v.witnesses.map { rgbDto($0) },
+    "warnings": v.warnings.map { rgbDto($0) },
+    "inspection": v.inspection.map { rgbDto($0) as Any } ?? NSNull(),
+  ]
+  return result
+}
+func rgbDto(_ v: RGBLib.LinkBeginResult) -> [String: Any] {
+  var result: [String: Any] = [
+    "psbt": v.psbt,
+    "batchTransferIdx": v.batchTransferIdx.map { NSNumber(value: $0) as Any } ?? NSNull(),
+  ]
   return result
 }
 func rgbDto(_ v: RGBLib.AssetNia) -> [String: Any] {
@@ -291,7 +522,7 @@ func rgbDto(_ v: RGBLib.AssetIfa) -> [String: Any] {
     "initialSupply": String(v.initialSupply),
     "maxSupply": String(v.maxSupply),
     "knownCirculatingSupply": String(v.knownCirculatingSupply),
-    "rejectListUrl": v.rejectListUrl.map { $0 as Any } ?? NSNull(),
+    "rejectListUrl": { if case .url(let url)? = v.rejectList { return url as Any }; return NSNull() }(),
   ]
   result["schema"] = "Ifa"
   result["issuedSupply"] = NSNull()
@@ -310,7 +541,7 @@ func rgbDto(_ v: RGBLib.AssetBfa) -> [String: Any] {
     "media": v.media.map { rgbDto($0) as Any } ?? NSNull(),
     "ticker": v.ticker,
     "knownCirculatingSupply": String(v.knownCirculatingSupply),
-    "rejectListUrl": v.rejectListUrl.map { $0 as Any } ?? NSNull(),
+    "rejectListUrl": { if case .url(let url)? = v.rejectList { return url as Any }; return NSNull() }(),
   ]
   result["schema"] = "Bfa"
   result["issuedSupply"] = NSNull()

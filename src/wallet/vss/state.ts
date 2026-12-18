@@ -23,8 +23,18 @@ export interface VssTargetState {
 }
 
 export interface VssState {
-  /** An upload was started and has not completed. */
+  /**
+   * An upload was started and has not completed, or the wallet changed since
+   * its last one (a file backup cleared rgb-lib's own flag).
+   */
   pending: boolean;
+  /**
+   * Counts the marks of a due upload: an upload clears `pending` only if none
+   * came after its archive was made.
+   */
+  revision: number;
+  /** The error of the last failed upload; null after one that succeeded. */
+  lastError: string | null;
   /** By `VssBackupClient.target`: server, store, key owner and key. */
   targets: Record<string, VssTargetState>;
 }
@@ -43,14 +53,26 @@ export function serializeVssState(state: VssState): string {
  * and conflicts with an existing one.
  */
 export function parseVssState(text: string | null): VssState {
-  if (text === null) return { pending: false, targets: {} };
-  const damaged: VssState = { pending: true, targets: {} };
+  if (text === null)
+    return { pending: false, revision: 0, lastError: null, targets: {} };
+  const damaged: VssState = {
+    pending: true,
+    revision: 0,
+    lastError: null,
+    targets: {},
+  };
   try {
     const value = JSON.parse(text) as Partial<VssState> | null;
     if (
       typeof value?.pending !== 'boolean' ||
       typeof value.targets !== 'object' ||
-      value.targets === null
+      value.targets === null ||
+      // Both are absent in states written up to 1.0.0-beta.45.
+      (value.revision !== undefined &&
+        (!Number.isSafeInteger(value.revision) || value.revision < 0)) ||
+      (value.lastError !== undefined &&
+        value.lastError !== null &&
+        typeof value.lastError !== 'string')
     )
       return damaged;
     const targets: Record<string, VssTargetState> = {};
@@ -66,7 +88,12 @@ export function parseVssState(text: string | null): VssState {
         return damaged;
       targets[target] = { version, attempts };
     }
-    return { pending: value.pending, targets };
+    return {
+      pending: value.pending,
+      revision: value.revision ?? 0,
+      lastError: value.lastError ?? null,
+      targets,
+    };
   } catch {
     return damaged;
   }
@@ -74,7 +101,12 @@ export function parseVssState(text: string | null): VssState {
 
 /** The state of a wallet just restored from `target` at `version`. */
 export function restoredVssState(target: string, version: number): VssState {
-  return { pending: false, targets: { [target]: { version, attempts: [] } } };
+  return {
+    pending: false,
+    revision: 0,
+    lastError: null,
+    targets: { [target]: { version, attempts: [] } },
+  };
 }
 
 /**
@@ -94,6 +126,7 @@ export async function uploadBackup(
   let known = entry?.version;
   let attempts = entry?.attempts ?? [];
   const withTarget = (pending: boolean, next: VssTargetState): VssState => ({
+    ...state,
     pending,
     targets: { ...state.targets, [target]: next },
   });

@@ -2,8 +2,10 @@
 // Installs the pinned rgb-lib iOS bindings from the rgb-lib-swift release.
 // Android needs no install step: Gradle resolves the AAR from Maven Central.
 //
-// The release ships a static `rgb_libFFI.xcframework` and the generated
-// `RgbLib.swift`. RLN links its own copy of rgb-lib, so both cannot be linked
+// The release ships a static `rgb_libFFI.xcframework`; the generated
+// `RgbLib.swift` is in the rgb-lib-swift repository at the release commit and
+// is downloaded with its own SHA-256 pin. The release has no version file, so
+// the pin's version and rgb-lib commit are written into the framework. RLN links its own copy of rgb-lib, so both cannot be linked
 // statically into one app. This script wraps the release library unchanged in
 // a dynamic `rgb_libFFI.framework` that exports only the UniFFI symbols, and
 // compiles `RgbLib.swift` into a separate `RGBLib` module. No Rust is built.
@@ -47,10 +49,11 @@ function installedMatches() {
     return (
       PINNED_FIELDS.every((field) => installed[field] === pin[field]) &&
       installed.ios?.sha256 === pin.ios.sha256 &&
+      installed.ios?.swiftSourceSha256 === pin.ios.swiftSourceSha256 &&
       fs.existsSync(
         path.join(
           target,
-          'RGBLib.xcframework/ios-arm64/RGBLib.framework/rgb-lib-bfa-version.json'
+          'RGBLib.xcframework/ios-arm64/RGBLib.framework/rgb-lib-version.json'
         )
       )
     );
@@ -132,20 +135,25 @@ const SLICES = [
   },
 ];
 
-function buildSlice(release, work, slice) {
+// What the bridge reports as the rgb-lib release (see RgbLibSwiftHelper).
+const provenance = () =>
+  JSON.stringify(
+    { version: pin.version, source_commit: pin.sourceRevision },
+    null,
+    2
+  ) + '\n';
+
+function buildSlice(release, swiftSource, work, slice) {
   const sdkPath = run('xcrun', ['--sdk', slice.sdk, '--show-sdk-path']);
-  const staticLib = path.join(
+  // The slice is a static framework: its binary is an `ar` archive.
+  const sliceFramework = path.join(
     release,
     'rgb_libFFI.xcframework',
     slice.id,
-    'librgblibuniffi.a'
+    'rgb_libFFI.framework'
   );
-  const header = path.join(
-    release,
-    'rgb_libFFI.xcframework',
-    slice.id,
-    'Headers/rgb_libFFI.h'
-  );
+  const staticLib = path.join(sliceFramework, 'rgb_libFFI');
+  const header = path.join(sliceFramework, 'Headers/rgb_libFFI.h');
   const out = path.join(work, slice.id);
   const ffi = path.join(out, 'rgb_libFFI.framework');
   const swift = path.join(out, 'RGBLib.framework');
@@ -160,17 +168,14 @@ function buildSlice(release, work, slice) {
   );
   fs.writeFileSync(
     path.join(ffi, 'Info.plist'),
-    frameworkPlist('rgb_libFFI', 'org.utexo.rgb-lib-bfa.ffi')
+    frameworkPlist('rgb_libFFI', 'org.utexo.rgb-lib.ffi')
   );
   fs.writeFileSync(
     path.join(swift, 'Info.plist'),
-    frameworkPlist('RGBLib', 'org.utexo.rgb-lib-bfa')
+    frameworkPlist('RGBLib', 'org.utexo.rgb-lib')
   );
   // The bridge reads the release provenance from here at runtime.
-  fs.copyFileSync(
-    path.join(release, 'version.json'),
-    path.join(swift, 'rgb-lib-bfa-version.json')
-  );
+  fs.writeFileSync(path.join(swift, 'rgb-lib-version.json'), provenance());
 
   const ffiBinaries = [];
   const swiftBinaries = [];
@@ -182,7 +187,7 @@ function buildSlice(release, work, slice) {
     fs.cpSync(ffi, archFfi, { recursive: true });
     let archLib = staticLib;
     if (slice.archs.length > 1) {
-      archLib = path.join(archDir, 'librgblibuniffi.a');
+      archLib = path.join(archDir, 'rgb_libFFI.a');
       run('xcrun', ['lipo', staticLib, '-thin', arch, '-output', archLib]);
     }
     // Only the UniFFI entry points are exported, so the Rust and C symbols
@@ -253,7 +258,7 @@ function buildSlice(release, work, slice) {
       '@rpath/RGBLib.framework/RGBLib',
       '-o',
       swiftBinary,
-      path.join(release, 'Sources/RgbLib/RgbLib.swift'),
+      swiftSource,
     ]);
     swiftBinaries.push(swiftBinary);
   }
@@ -297,21 +302,22 @@ async function installIos() {
       throw new Error(
         `Checksum mismatch for the rgb-lib-swift release: ${actual}`
       );
+    // The Swift source is compiled, never run; it is pinned like the zip.
+    const swiftSource = path.join(work, 'RgbLib.swift');
+    log(`Downloading ${pin.ios.swiftSourceUrl}`);
+    await download(pin.ios.swiftSourceUrl, swiftSource);
+    const swiftActual = await sha256(swiftSource);
+    if (swiftActual !== pin.ios.swiftSourceSha256)
+      throw new Error(`Checksum mismatch for RgbLib.swift: ${swiftActual}`);
     // Extract into its own empty directory; nothing from it is executed.
     const release = path.join(work, 'release');
     fs.mkdirSync(release);
     run('unzip', ['-q', zip, '-d', release]);
-    const provenance = JSON.parse(
-      fs.readFileSync(path.join(release, 'version.json'), 'utf8')
-    );
-    if (
-      provenance.version !== pin.version ||
-      provenance.source_commit !== pin.sourceRevision
-    )
-      throw new Error('The rgb-lib-swift release does not match the pin');
 
     log('Building RGBLib and rgb_libFFI frameworks (takes about a minute)...');
-    const built = SLICES.map((slice) => buildSlice(release, work, slice));
+    const built = SLICES.map((slice) =>
+      buildSlice(release, swiftSource, work, slice)
+    );
     const stage = `${target}.pending`;
     fs.rmSync(stage, { recursive: true, force: true });
     fs.mkdirSync(stage, { recursive: true });
@@ -325,10 +331,7 @@ async function installIos() {
         '-output',
         path.join(stage, `${name}.xcframework`),
       ]);
-    fs.copyFileSync(
-      path.join(release, 'version.json'),
-      path.join(stage, 'version.json')
-    );
+    fs.writeFileSync(path.join(stage, 'version.json'), provenance());
     fs.writeFileSync(
       path.join(stage, 'manifest.json'),
       JSON.stringify(pin, null, 2) + '\n'
@@ -354,7 +357,7 @@ async function installIos() {
 try {
   await installIos();
   log(
-    `Android uses com.utexo:rgb-lib-bfa-android:${pin.version} from Maven Central.`
+    `Android uses ${pin.android.group}:${pin.android.artifact}:${pin.android.version} from Maven Central.`
   );
 } catch (error) {
   const detail = error.stderr?.toString().trim() || error.message;

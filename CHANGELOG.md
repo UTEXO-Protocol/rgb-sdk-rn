@@ -11,7 +11,7 @@
 ### Breaking
 
 - `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it. `getAssetMetadata()` omits it in that case.
-- `inspectPsbt()` omits `feeSat` when the outputs exceed the inputs (it was `0`). PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
+- `inspectPsbt()` returns `feeSat: number | null`: `null` when the outputs exceed the inputs (it was `0`), as in `@utexo/rgb-sdk-web`. The field is always present, so check for `null`, not `'feeSat' in`. PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
 
 ### Added
 

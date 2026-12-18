@@ -5710,7 +5710,7 @@ test('beta.9: listed IFA and BFA keep a null ticker; NIA and UDA still need one'
       (error) => error.code === 'INVALID_NATIVE_RESPONSE'
     );
 });
-test('beta.9: inspectPsbt omits feeSat when the outputs exceed the inputs', async () => {
+test('beta.9: inspectPsbt gives feeSat null when the outputs exceed the inputs', async () => {
   const inspection = (feeSat) => ({
     txid: 'a'.repeat(64),
     inputs: [],
@@ -5729,7 +5729,11 @@ test('beta.9: inspectPsbt omits feeSat when the outputs exceed the inputs', asyn
   });
   await wallet.init();
   const none = await wallet.inspectPsbt('cHNidP8=');
-  assert.equal('feeSat' in none, false);
+  assert.ok('feeSat' in none);
+  assert.equal(none.feeSat, null);
+  // The iOS bridge may drop a null field: it still reads as null.
+  feeSat = undefined;
+  assert.equal((await wallet.inspectPsbt('cHNidP8=')).feeSat, null);
   feeSat = '5';
   assert.equal((await wallet.inspectPsbt('cHNidP8=')).feeSat, 5);
   await wallet.dispose();

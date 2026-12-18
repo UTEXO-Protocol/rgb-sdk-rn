@@ -414,11 +414,12 @@ export function psbtInspection(
     })),
     totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
     totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
-    // Absent when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9).
-    ...(value.feeSat !== null &&
-      value.feeSat !== undefined && {
-        feeSat: safeAmount(value.feeSat, 'feeSat'),
-      }),
+    // null when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9), as in
+    // rgb-sdk-web; the iOS bridge may drop the null field.
+    feeSat:
+      value.feeSat === null || value.feeSat === undefined
+        ? null
+        : safeAmount(value.feeSat, 'feeSat'),
     signatureCount: value.signatureCount,
     sizeVbytes: safeAmount(value.sizeVbytes, 'sizeVbytes'),
   };

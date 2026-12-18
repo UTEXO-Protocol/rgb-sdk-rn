@@ -13,10 +13,12 @@ import org.rgbtools.*
 internal class RgbLibBridgeError(val code: String, message: String) : Exception(message)
 
 /**
- * `RGB_LIB_<Variant>`, matching RgbLibSwiftHelper's rgbLibErrorCode for the same
- * Rust variant. Used for rejections and for per-transfer refresh failures.
+ * `RGB_LIB_<Variant>` with rgb-lib's own variant name (`RecipientIDDuplicated`,
+ * not UniFFI's `RecipientIdDuplicated`), matching RgbLibSwiftHelper's
+ * rgbLibErrorCode and rgb-sdk-web. Used for rejections and for per-transfer
+ * refresh failures.
  */
-internal fun rgbLibErrorCode(error: RgbLibException) = "RGB_LIB_" + error.javaClass.simpleName
+internal fun rgbLibErrorCode(error: RgbLibException) = "RGB_LIB_" + rgbLibErrorName(error.javaClass.simpleName)
 /**
  * The rejection message of an rgb-lib error. `WalletSettingMismatch` carries
  * its fields as JSON (`setting`, `expected`, `provided`), which the JS engine
@@ -625,7 +627,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 13,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 14,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }

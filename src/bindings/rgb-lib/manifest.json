@@ -3,7 +3,7 @@
   "sourceTag": "0.3.0-beta.9",
   "sourceRevision": "be7ce810fa56f4390b49dde83f7a6481821538e8",
   "uniffiVersion": "0.33.0",
-  "bridgeVersion": 13,
+  "bridgeVersion": 14,
   "swiftModule": "RGBLib",
   "ios": {
     "url": "https://github.com/RGB-Tools/rgb-lib-swift/releases/download/0.3.0-beta.9/rgb_libFFI.xcframework.zip",

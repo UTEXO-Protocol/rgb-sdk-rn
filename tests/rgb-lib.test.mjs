@@ -5743,8 +5743,10 @@ test('beta.9: rgb-lib errors of dry runs, ends and IFA/BFA map to stable codes',
     toBackendError(Object.assign(new Error(code), { code }), 'op');
   for (const [variant, expected] of [
     ['InvalidTicker', 'INVALID_PARAMS'],
-    // The bridges report UniFFI's names: the Kotlin class, the Swift case.
-    ['RecipientIdDuplicated', 'INVALID_PARAMS'],
+    // The bridges report rgb-lib's own names, as rgb-sdk-web.
+    ['RecipientIDDuplicated', 'INVALID_PARAMS'],
+    ['InvalidRecipientID', 'INVALID_PARAMS'],
+    ['Offline', 'WALLET_OFFLINE'],
     ['UnknownTransfer', 'NATIVE_ERROR'],
     ['CannotEndTransfer', 'NATIVE_ERROR'],
     ['UnknownRgbSchema', 'NATIVE_ERROR'],
@@ -5832,20 +5834,53 @@ test('beta.9: a send ended again while it waits for its counterparty returns its
   );
   await wallet.dispose();
 });
-test('beta.9: the UniFFI error names the bridges report exist in the installed iOS bindings', (t) => {
+test('the bridges report rgb-lib error names: the table covers every UniFFI variant', async (t) => {
+  const { rustVariants, uniffiVariants, errorNames } =
+    await import('../scripts/generate-rgb-lib-error-names.mjs');
+  const json = JSON.parse(
+    fs.readFileSync(
+      new URL('../src/bindings/rgb-lib/error-names.json', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(json.sourceRevision, RGB_LIB_REVISION);
+  assert.equal(json.sourceRevision, RGB_LIB_ANDROID_REVISION);
+  // UniFFI's UpperCamelCase hides rgb-lib's capitals; the values are rgb-lib's.
+  assert.equal(json.names.RecipientIdDuplicated, 'RecipientIDDuplicated');
+  assert.equal(json.names.Io, 'IO');
+  assert.equal(json.names.UnknownRgbSchema, 'UnknownRgbSchema');
+  for (const [uniffi, rust] of Object.entries(json.names))
+    assert.equal(uniffi.toLowerCase(), rust.toLowerCase());
+  // The generator fails on a UniFFI variant that rgb-lib does not have.
+  const rust = rustVariants(
+    '#[derive(Debug)]\npub enum Error {\n    /// doc\n    RecipientIDDuplicated,\n    IO {\n        details: String,\n    },\n}\n'
+  );
+  assert.deepEqual(rust, ['RecipientIDDuplicated', 'IO']);
+  assert.deepEqual(errorNames(rust, ['RecipientIdDuplicated', 'Io']), {
+    RecipientIdDuplicated: 'RecipientIDDuplicated',
+    Io: 'IO',
+  });
+  assert.throws(() => errorNames(rust, ['NewVariant']), /NewVariant/);
+  // Both bridges translate through the generated table.
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  assert.match(
+    source('android/src/main/java/com/utexo/rgblibrn/RgbLibSessionStore.kt'),
+    /"RGB_LIB_" \+ rgbLibErrorName\(error\.javaClass\.simpleName\)/
+  );
+  assert.match(
+    source('ios/RgbLibSwiftHelper.swift'),
+    /"RGB_LIB_" \+ rgbLibErrorName\(/
+  );
+  // The installed iOS bindings (`npm run bindings:rgb-lib`, macOS) have no
+  // variant the table lacks.
   const file = new URL(
     '../ios/RgbLibBindings/RGBLib.xcframework/ios-arm64_x86_64-simulator/RGBLib.framework/Modules/RGBLib.swiftmodule/x86_64-apple-ios-simulator.swiftinterface',
     import.meta.url
   );
-  // The bindings are installed by `npm run bindings:rgb-lib` (macOS only).
   if (!fs.existsSync(file)) return t.skip('iOS bindings not installed');
-  const swift = fs.readFileSync(file, 'utf8');
-  for (const variant of [
-    'RecipientIdDuplicated',
-    'InvalidTicker',
-    'UnknownTransfer',
-    'CannotEndTransfer',
-    'UnknownRgbSchema',
-  ])
-    assert.match(swift, new RegExp(`\\bcase ${variant}\\b`), variant);
+  assert.deepEqual(
+    uniffiVariants(fs.readFileSync(file, 'utf8')).sort(),
+    Object.keys(json.names).sort()
+  );
 });

@@ -112,6 +112,7 @@ try {
     '-framework',
     'rgb_libFFI',
     path.join(root, 'ios/RgbLibDtos.swift'),
+    path.join(root, 'ios/RgbLibErrorNames.swift'),
     path.join(root, 'ios/RgbLibSwiftHelper.swift'),
     object,
     '-framework',

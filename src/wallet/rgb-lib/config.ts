@@ -19,7 +19,7 @@ export const RGB_LIB_REVISION = 'be7ce810fa56f4390b49dde83f7a6481821538e8';
 export const RGB_LIB_ANDROID_VERSION = '0.3.0-beta.9';
 export const RGB_LIB_ANDROID_REVISION =
   'be7ce810fa56f4390b49dde83f7a6481821538e8';
-export const RGB_LIB_BRIDGE_VERSION = 13;
+export const RGB_LIB_BRIDGE_VERSION = 14;
 
 /** Settings fixed for the wallet's lifetime. */
 export interface RgbLibRnOptions {

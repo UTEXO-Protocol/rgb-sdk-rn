@@ -27,7 +27,11 @@ const BRIDGE_CODES: readonly WalletBackendErrorCode[] = [
   'INVALID_CONSIGNMENT_PATH',
 ];
 
-/** rgb-lib error variants, without the `RGB_LIB_` bridge prefix. */
+/**
+ * rgb-lib error variants, without the `RGB_LIB_` bridge prefix. The bridges
+ * report rgb-lib's own names (`RecipientIDDuplicated`, as rgb-sdk-web), not
+ * UniFFI's (`src/bindings/rgb-lib/error-names.json`).
+ */
 function libraryCode(variant: string): WalletBackendErrorCode {
   if (variant === 'AssetNotFound') return 'ASSET_NOT_FOUND';
   if (variant === 'WatchOnly') return 'UNSUPPORTED_CAPABILITY';
@@ -35,8 +39,9 @@ function libraryCode(variant: string): WalletBackendErrorCode {
   // must begin a new one, so it needs its own code (as rgb-sdk-web).
   if (variant === 'SendCancelled') return 'SEND_CANCELLED';
   // A recipient ID given twice (send, and inflate since rgb-lib 0.3.0-beta.9).
-  // UniFFI names rgb-lib's `RecipientIDDuplicated` `RecipientIdDuplicated`.
-  if (variant === 'RecipientIdDuplicated') return 'INVALID_PARAMS';
+  if (variant === 'RecipientIDDuplicated') return 'INVALID_PARAMS';
+  // As rgb-sdk-web: the engine connects first, so this is a backstop.
+  if (variant === 'Offline') return 'WALLET_OFFLINE';
   if (variant.startsWith('Invalid')) return 'INVALID_PARAMS';
   if (variant.startsWith('Insufficient')) return 'INSUFFICIENT_FUNDS';
   return 'NATIVE_ERROR';

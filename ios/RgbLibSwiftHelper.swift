@@ -41,8 +41,8 @@ private func rgbRolledBack(_ error: Error) -> String {
   }
   return rgbJsonText(["message": "The restored wallet does not open; the previous wallet was put back", "cause": cause])
 }
-/// `RGB_LIB_<Variant>`, matching the Kotlin exception subclass name for the same
-/// Rust variant. Used for rejections and for per-transfer refresh failures.
+/// `RGB_LIB_<Variant>` with rgb-lib's own variant name (`RecipientIDDuplicated`,
+/// not UniFFI's `RecipientIdDuplicated`), matching the Kotlin bridge and rgb-sdk-web. Used for rejections and for per-transfer refresh failures.
 /// The case name comes from reflection (payload cases) or the bare case text
 /// (payload-free cases), never from a type-qualified description.
 func rgbLibErrorCode(_ error: RGBLib.RgbLibError) -> String {
@@ -52,7 +52,7 @@ func rgbLibErrorCode(_ error: RGBLib.RgbLibError) -> String {
   guard let first = name.first, first.isLetter, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
     return "RGB_LIB_Unknown"
   }
-  return "RGB_LIB_" + name.prefix(1).uppercased() + name.dropFirst()
+  return "RGB_LIB_" + rgbLibErrorName(name.prefix(1).uppercased() + name.dropFirst())
 }
 private struct RgbParams {
   let values: [String: Any]
@@ -797,7 +797,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 13, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 14, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()

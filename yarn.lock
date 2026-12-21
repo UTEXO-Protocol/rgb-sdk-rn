@@ -1631,10 +1631,10 @@
     "@typescript-eslint/types" "8.76.0"
     eslint-visitor-keys "^5.0.0"
 
-"@utexo/rgb-sdk-core@1.0.0-beta.13":
-  version "1.0.0-beta.13"
-  resolved "https://registry.npmjs.org/@utexo/rgb-sdk-core/-/rgb-sdk-core-1.0.0-beta.13.tgz"
-  integrity sha512-G7XezF4N76+dQyAs1NlXAxfiXMFiCpKsW3CjtOkkMM/BblqHLJ+xIMT2/Tp6lZY0byvFMAgHeoCDnmi0TCwgGQ==
+"@utexo/rgb-sdk-core@1.0.0-beta.14":
+  version "1.0.0-beta.14"
+  resolved "https://registry.npmjs.org/@utexo/rgb-sdk-core/-/rgb-sdk-core-1.0.0-beta.14.tgz"
+  integrity sha512-1tPbeIJElwkB/thSfqA50V+pQPmS61HjWd/yr5R7OX72v77i82sJMZYYbpsZOhSig6d8oXKecTToNFva4mqHSQ==
   dependencies:
     "@noble/hashes" "^2.0.1"
     "@noble/secp256k1" "3.0.0"

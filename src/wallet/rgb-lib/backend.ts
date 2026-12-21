@@ -2,6 +2,7 @@ import { isEngineError } from '@utexo/rgb-sdk-core';
 import { decodeNativeBase64, encodeBase64 } from './base64';
 import type {
   CreateUtxosBeginRequestModel,
+  OperationEndResult,
   DrainToParams,
   EstimateFeeResult,
   InflateAssetIfaRequestModel,
@@ -297,7 +298,8 @@ function sendInput(operation: string, params: OnchainSendRequestModel) {
       ? u64(params.witnessData.amountSat, 'witness amount', true)
       : null,
     blinding:
-      params.witnessData?.blinding === undefined
+      params.witnessData?.blinding === undefined ||
+      params.witnessData.blinding === null
         ? null
         : u64(params.witnessData.blinding, 'blinding'),
     feeRate: feeRate(params.feeRate),
@@ -415,7 +417,7 @@ function batchInput(operation: string, params: OnchainSendBatchRequestModel) {
         ? u64(r.witnessData.amountSat, field('witnessData.amountSat'), true)
         : '',
       witnessBlinding:
-        r.witnessData?.blinding === undefined
+        r.witnessData?.blinding === undefined || r.witnessData.blinding === null
           ? ''
           : u64(r.witnessData.blinding, field('witnessData.blinding')),
     };
@@ -788,8 +790,13 @@ function receiveExpiration(value: unknown): number {
   return value;
 }
 
-/** A transfer that left `Initiated` for good: its TX is out. */
+/**
+ * A transfer that left `Initiated` for good: its end ran. Since rgb-lib
+ * 0.3.0-beta.9 a send waiting for its counterparty is not ended again either
+ * (`CannotEndTransfer`): its end succeeded, so that is its result too.
+ */
 const SUBMITTED: ReadonlySet<string> = new Set([
+  'WaitingCounterparty',
   'WaitingBroadcast',
   'WaitingConfirmations',
   'Settled',
@@ -807,7 +814,7 @@ async function endOnce(
   { signedPsbt, txid }: { signedPsbt: string; txid: string },
   kind: 'Send' | 'Burn' | 'Inflation',
   end: (signedPsbt: string) => Promise<NativeOperation>
-) {
+): Promise<OperationEndResult> {
   try {
     return map.operation(await end(signedPsbt));
   } catch (error) {
@@ -818,6 +825,7 @@ async function endOnce(
         (t) => t.txid === txid && t.kind === kind && SUBMITTED.has(t.status)
       );
     if (!submitted) throw error;
+    // Rebuilt from the transfer, which does not keep the entropy.
     return { txid, batchTransferIdx: submitted.batchTransferIdx };
   }
 }
@@ -1906,7 +1914,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             return map.ifa(
               await native.issueAssetIfa(
                 handle,
-                params.ticker,
+                // Optional since rgb-lib 0.3.0-beta.9; rgb-lib checks a given one.
+                nullableString(params.ticker, 'ticker'),
                 params.name,
                 param(params.precision, 'precision', 0, 18),
                 amounts,
@@ -1953,20 +1962,22 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           'onchainSend',
           params,
           true,
-          (native, handle, params, v) =>
-            native.send(
-              handle,
-              params.invoice,
-              params.assetId ?? null,
-              v.amount,
-              v.witnessAmount,
-              v.blinding,
-              v.donation,
-              v.feeRate,
-              v.minConfirmations,
-              // The bridge still takes the flag; only false reaches it (see prepare).
-              false,
-              this.online!.proxyEndpoint
+          async (native, handle, params, v) =>
+            map.operation(
+              await native.send(
+                handle,
+                params.invoice,
+                params.assetId ?? null,
+                v.amount,
+                v.witnessAmount,
+                v.blinding,
+                v.donation,
+                v.feeRate,
+                v.minConfirmations,
+                // The bridge still takes the flag; only false reaches it (see prepare).
+                false,
+                this.online!.proxyEndpoint
+              )
             )
         ),
       onchainSendBatch: (params) =>
@@ -3187,7 +3198,8 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
             map.bfa(
               await native.issueAssetBfa(
                 handle,
-                p.ticker,
+                // Optional since rgb-lib 0.3.0-beta.9; rgb-lib checks a given one.
+                nullableString(p.ticker, 'ticker'),
                 p.name,
                 v.precision,
                 v.mintRights,
@@ -3300,13 +3312,15 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           },
           async (native, handle, params) => {
             this.assertBurnRuntime();
-            return native.burn(
-              handle,
-              params.assetId,
-              rgbAmount(params.amount, 'amount', true),
-              params.burnRecipient ?? null,
-              feeRate(params.feeRate),
-              params.minConfirmations
+            return map.operation(
+              await native.burn(
+                handle,
+                params.assetId,
+                rgbAmount(params.amount, 'amount', true),
+                params.burnRecipient ?? null,
+                feeRate(params.feeRate),
+                params.minConfirmations
+              )
             );
           }
         ),

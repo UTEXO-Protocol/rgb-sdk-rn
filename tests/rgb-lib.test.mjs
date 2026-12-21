@@ -84,6 +84,8 @@ function rgbLibOpenCheck(network, schemas = ALL_SCHEMAS, reckless = false) {
       code: 'RGB_LIB_CannotUseSchemaOnMainnet',
     });
 }
+const SEND_TXID = 'e'.repeat(64);
+const BURN_TXID = 'd'.repeat(64);
 function fixture(overrides = {}) {
   const calls = [];
   const native = {
@@ -137,7 +139,7 @@ function fixture(overrides = {}) {
     async send(...args) {
       calls.push(['send', ...args]);
       return {
-        txid: 'txid',
+        txid: SEND_TXID,
         batchTransferIdx: 17,
         entropy: '18446744073709551615',
       };
@@ -161,7 +163,7 @@ function fixture(overrides = {}) {
     },
     async burn(...args) {
       calls.push(['burn', ...args]);
-      return { txid: 'burn-txid', batchTransferIdx: 21 };
+      return { txid: BURN_TXID, batchTransferIdx: 21, entropy: '3' };
     },
     async getConsignment(...args) {
       calls.push(['consignment', ...args]);
@@ -256,14 +258,30 @@ test('each platform accepts only its own rgb-lib pin', () => {
   };
   assert.doesNotThrow(() => assertRuntime(android, 'android'));
   assert.doesNotThrow(() => assertRuntime(runtime, 'ios'));
-  assert.throws(
-    () => assertRuntime(runtime, 'android'),
-    code('NATIVE_VERSION_MISMATCH')
-  );
-  assert.throws(
-    () => assertRuntime(android, 'ios'),
-    code('NATIVE_VERSION_MISMATCH')
-  );
+  // The pins may name the same release (0.3.0-beta.9 on both); a runtime of
+  // any other version or revision is refused on either platform.
+  for (const platform of ['android', 'ios'])
+    for (const other of [
+      { ...runtime, version: '0.0.0-other' },
+      { ...runtime, sourceRevision: '0'.repeat(40) },
+    ])
+      assert.throws(
+        () => assertRuntime(other, platform),
+        code('NATIVE_VERSION_MISMATCH')
+      );
+  if (
+    RGB_LIB_ANDROID_VERSION !== runtime.version ||
+    RGB_LIB_ANDROID_REVISION !== runtime.sourceRevision
+  ) {
+    assert.throws(
+      () => assertRuntime(runtime, 'android'),
+      code('NATIVE_VERSION_MISMATCH')
+    );
+    assert.throws(
+      () => assertRuntime(android, 'ios'),
+      code('NATIVE_VERSION_MISMATCH')
+    );
+  }
 });
 test('native bridges report the manifest bridge version and read artifact provenance', () => {
   const source = (file) =>
@@ -1077,6 +1095,72 @@ test('queued transactions own their input even when the caller mutates the origi
   assert.equal(sent[4], '7');
   assert.equal(sent[5], '1000');
 });
+test('a witness blinding is u64: bigint and decimal strings pass exactly, null is none', async () => {
+  const batches = [];
+  const { wallet, calls } = fixture({
+    async sendBatch(...args) {
+      batches.push(args[5]);
+      return { txid: 'f'.repeat(64), batchTransferIdx: 1, entropy: '1' };
+    },
+    async getAssetMetadata() {
+      return { assetSchema: 'Nia' };
+    },
+    async decodeInvoice(handle, invoice) {
+      return {
+        ...nativeInvoice('regtest'),
+        transportEndpoints: ['rpc://proxy'],
+        assetId: 'rgb:x',
+        recipientId: invoice,
+      };
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  const max = 18446744073709551615n;
+  const sends = () =>
+    calls.filter((c) => Array.isArray(c) && c[0] === 'send').map((c) => c[6]);
+  for (const blinding of [max, '9007199254740993', 7, null])
+    await wallet.onchainSend({
+      invoice: 'rgb:a',
+      amount: 1,
+      witnessData: { amountSat: 1000, blinding },
+    });
+  assert.deepEqual(sends(), [
+    '18446744073709551615',
+    '9007199254740993',
+    '7',
+    null,
+  ]);
+  await wallet.onchainSendBatch({
+    recipients: [
+      {
+        invoice: 'rgb:a',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: max },
+      },
+      {
+        invoice: 'rgb:b',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: '9007199254740993' },
+      },
+      {
+        invoice: 'rgb:c',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: null },
+      },
+    ],
+  });
+  assert.deepEqual(batches, [['18446744073709551615', '9007199254740993', '']]);
+  for (const blinding of [max + 1n, '1e3', 1.5, -1])
+    await assert.rejects(
+      wallet.onchainSend({
+        invoice: 'rgb:a',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding },
+      }),
+      code('INVALID_AMOUNT')
+    );
+});
 test('identity validation cleans up a handle and allows init to be retried', async () => {
   let reads = 0;
   const { wallet, calls } = fixture({
@@ -1104,9 +1188,9 @@ test('native operation results and full invoice reach the public API unchanged',
   const invoice = 'rgb:full-invoice?pk=preserved&enc=required&expiry=123';
   const result = await wallet.onchainSend({ invoice, amount: 7, feeRate: 2 });
   assert.deepEqual(result, {
-    txid: 'txid',
+    txid: SEND_TXID,
     batchTransferIdx: 17,
-    entropy: '18446744073709551615',
+    entropy: 18446744073709551615n,
   });
   const sent = calls.find((c) => Array.isArray(c) && c[0] === 'send');
   assert.equal(sent[2], invoice);
@@ -2075,8 +2159,9 @@ test('burn validates input and maps burnRecipient before a single native call', 
   }
   assert.equal(burns().length, 0);
   assert.deepEqual(await wallet.burn(burnParams), {
-    txid: 'burn-txid',
+    txid: BURN_TXID,
     batchTransferIdx: 21,
+    entropy: 3n,
   });
   assert.deepEqual(burns()[0], [
     'burn',
@@ -2156,6 +2241,7 @@ test('inflate converts inputs exactly and returns only the public result', async
   assert.deepEqual(await wallet.inflate({ ...request, feeRate: 5 }), {
     txid,
     batchTransferIdx: 4,
+    entropy: 1n,
   });
   assert.deepEqual(calls.at(-1), [
     'inflate',
@@ -2712,13 +2798,13 @@ test('RGB_L1 fills a missing indexer and proxy from the network defaults', () =>
   );
   assert.equal(
     DEFAULT_INDEXER_URLS.signet,
-    'ssl://stage.electrs-signet.mint.utexo.com:60602'
+    'https://sandbox.esplora-01.mint.utexo.com'
   );
   assert.equal(
     DEFAULT_TRANSPORT_ENDPOINTS.signet,
     'rpcs://sandbox.rgb-proxy.utexo.com/json-rpc'
   );
-  assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'electrum');
+  assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'esplora');
   assert.equal(
     DEFAULT_INDEXER_URLS.mainnet,
     'ssl://electrum.iriswallet.com:50003'
@@ -3660,16 +3746,22 @@ test('burnBegin refuses a native result without a batch', async () => {
   await wallet.dispose();
 });
 
-test('burnEnd keeps the native entropy internal', async () => {
+test('burnEnd returns the native entropy as a bigint', async () => {
   const { wallet } = await beginEndWallet();
   assert.deepEqual(await wallet.beginEnd.burnEnd({ signedPsbt: BUILT.psbt }), {
     txid: BUILT.txid,
     batchTransferIdx: 21,
+    entropy: 1n,
   });
   await wallet.dispose();
 });
 
-for (const status of ['WaitingBroadcast', 'WaitingConfirmations', 'Settled']) {
+for (const status of [
+  'WaitingCounterparty',
+  'WaitingBroadcast',
+  'WaitingConfirmations',
+  'Settled',
+]) {
   test(`a repeated end resolves when history shows the same burn as ${status}`, async () => {
     const { wallet } = await beginEndWallet({
       async burnEnd() {
@@ -4360,6 +4452,7 @@ test('out-of-band ACK and consignment reach rgb-lib and map their results', asyn
   assert.deepEqual(await wallet.provideOutOfBandAck('recipient'), {
     txid: 'a'.repeat(64),
     batchTransferIdx: 4,
+    entropy: 1n,
   });
   assert.deepEqual(
     await wallet.provideOutOfBandConsignment(new Uint8Array([1, 2, 3]), {
@@ -4612,6 +4705,7 @@ test('link, linkBegin and linkEnd pass their arguments and map results', async (
   assert.deepEqual(await wallet.link(link), {
     txid: 'b'.repeat(64),
     batchTransferIdx: 5,
+    entropy: 2n,
   });
   assert.deepEqual(
     await wallet.linkBegin({ ...link, skipContractChecks: true }),
@@ -5447,7 +5541,7 @@ test('onchainSendBatch checks every recipient before connecting, then sends one 
         expirationTimestamp: at,
       }
     ),
-    { txid: 'f'.repeat(64), batchTransferIdx: 9 }
+    { txid: 'f'.repeat(64), batchTransferIdx: 9, entropy: 1n }
   );
   assert.equal(onlineCalls(calls).length, 1);
   assert.deepEqual(sent[0], [
@@ -5590,4 +5684,377 @@ test('RGB amounts are bigint, sats stay numbers', async () => {
     amount: 18446744073709551615n,
   });
   await wallet.dispose();
+});
+
+// ── rgb-lib 0.3.0-beta.9 ────────────────────────────────────────────────────
+const beta9Asset = (schema, fields = {}) => ({
+  schema,
+  assetId: `rgb:${schema.toLowerCase()}`,
+  ticker: null,
+  name: schema,
+  details: null,
+  precision: 0,
+  issuedSupply: null,
+  initialSupply: schema === 'Ifa' ? '10' : null,
+  maxSupply: schema === 'Ifa' ? '30' : null,
+  knownCirculatingSupply: '10',
+  timestamp: '1',
+  addedAt: '2',
+  balance: { settled: '10', future: '10', spendable: '10' },
+  media: null,
+  token: null,
+  rejectListUrl: null,
+  ...fields,
+});
+test('beta.9: IFA and BFA are issued without a ticker as null, a given one passes as is', async () => {
+  const issued = [];
+  const { wallet } = fixture({
+    async issueAssetIfa(...args) {
+      issued.push(['ifa', args[1]]);
+      return beta9Asset('Ifa', { ticker: args[1] });
+    },
+    async issueAssetBfa(...args) {
+      issued.push(['bfa', args[1]]);
+      return beta9Asset('Bfa', { ticker: args[1] });
+    },
+  });
+  await wallet.init();
+  const ifa = {
+    name: 'Ifa',
+    precision: 0,
+    amounts: [10],
+    inflationAmounts: [20n],
+    rejectListUrl: null,
+  };
+  const bfa = {
+    name: 'Bfa',
+    precision: 0,
+    mintRights: 1,
+    chainId: 1,
+    contractAddress: '0xaa',
+  };
+  assert.equal((await wallet.issueAssetIfa(ifa)).ticker, null);
+  assert.equal(
+    (await wallet.issueAssetIfa({ ...ifa, ticker: null })).ticker,
+    null
+  );
+  // Any case and Unicode: rgb-lib checks the ticker (1 to 16 characters).
+  assert.equal(
+    (await wallet.issueAssetIfa({ ...ifa, ticker: 'ifa€' })).ticker,
+    'ifa€'
+  );
+  assert.equal((await wallet.issueAssetBfa(bfa)).ticker, null);
+  assert.equal(
+    (await wallet.issueAssetBfa({ ...bfa, ticker: 'B' })).ticker,
+    'B'
+  );
+  assert.deepEqual(issued, [
+    ['ifa', null],
+    ['ifa', null],
+    ['ifa', 'ifa€'],
+    ['bfa', null],
+    ['bfa', 'B'],
+  ]);
+  for (const ticker of ['', 7]) {
+    await assert.rejects(
+      wallet.issueAssetIfa({ ...ifa, ticker }),
+      publicError('INVALID_PARAMS', 'issueAssetIfa')
+    );
+    await assert.rejects(
+      wallet.issueAssetBfa({ ...bfa, ticker }),
+      publicError('INVALID_PARAMS', 'issueAssetBfa')
+    );
+  }
+  assert.equal(issued.length, 5);
+  await wallet.dispose();
+});
+test('beta.9: listed IFA and BFA keep a null ticker; NIA and UDA still need one', () => {
+  const listed = map.assets([beta9Asset('Ifa'), beta9Asset('Bfa')]);
+  assert.equal(listed.ifa[0].ticker, null);
+  assert.equal(listed.bfa[0].ticker, null);
+  assert.ok('ticker' in listed.ifa[0] && 'ticker' in listed.bfa[0]);
+  // The iOS bridge may drop a null field: it still reads as null.
+  const noTicker = beta9Asset('Ifa');
+  delete noTicker.ticker;
+  assert.equal(map.ifa(noTicker).ticker, null);
+  for (const schema of ['Nia', 'Uda'])
+    assert.throws(
+      () => map.assets([beta9Asset(schema, { issuedSupply: '10' })]),
+      (error) => error.code === 'INVALID_NATIVE_RESPONSE'
+    );
+});
+test('beta.9: asset metadata always has a ticker, null without one', () => {
+  const metadata = (fields) =>
+    map.assetMetadata({
+      assetSchema: 'Cfa',
+      initialSupply: '10',
+      maxSupply: '10',
+      knownCirculatingSupply: '10',
+      timestamp: '1700000000',
+      name: 'Collectible',
+      precision: 0,
+      ticker: null,
+      details: null,
+      rejectListUrl: null,
+      linkedFromContract: null,
+      linkedToContract: null,
+      ...fields,
+    });
+  const cfa = metadata({});
+  assert.ok('ticker' in cfa);
+  assert.equal(cfa.ticker, null);
+  assert.equal(metadata({ assetSchema: 'Ifa' }).ticker, null);
+  assert.equal(metadata({ assetSchema: 'Bfa', ticker: 'BFA' }).ticker, 'BFA');
+  // The iOS bridge may drop a null field: it still reads as null.
+  const missing = metadata({ assetSchema: 'Ifa', ticker: undefined });
+  assert.ok('ticker' in missing);
+  assert.equal(missing.ticker, null);
+  // Both bridges send the metadata ticker as null, not a missing key.
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const body = (text, start) => {
+    const from = text.indexOf(start);
+    assert.ok(from >= 0, start);
+    return text.slice(from, text.indexOf('\n}', from));
+  };
+  assert.ok(
+    body(
+      source('android/src/main/java/com/utexo/rgblibrn/RgbLibDtos.kt'),
+      'internal fun rgbDto(v: Metadata)'
+    ).includes('"ticker" to v.ticker?.let { it },')
+  );
+  assert.ok(
+    body(
+      source('ios/RgbLibDtos.swift'),
+      'func rgbDto(_ v: RGBLib.Metadata)'
+    ).includes('"ticker": v.ticker.map { $0 as Any } ?? NSNull(),')
+  );
+});
+test('beta.9: inspectPsbt gives feeSat null when the outputs exceed the inputs', async () => {
+  const inspection = (feeSat) => ({
+    txid: 'a'.repeat(64),
+    inputs: [],
+    outputs: [],
+    totalInputSat: '1',
+    totalOutputSat: '2',
+    feeSat,
+    signatureCount: 0,
+    sizeVbytes: '10',
+  });
+  let feeSat = null;
+  const { wallet } = fixture({
+    async inspectPsbt() {
+      return inspection(feeSat);
+    },
+  });
+  await wallet.init();
+  const none = await wallet.inspectPsbt('cHNidP8=');
+  assert.ok('feeSat' in none);
+  assert.equal(none.feeSat, null);
+  // The iOS bridge may drop a null field: it still reads as null.
+  feeSat = undefined;
+  assert.equal((await wallet.inspectPsbt('cHNidP8=')).feeSat, null);
+  feeSat = '5';
+  assert.equal((await wallet.inspectPsbt('cHNidP8=')).feeSat, 5);
+  await wallet.dispose();
+});
+test('beta.9: rgb-lib errors of dry runs, ends and IFA/BFA map to stable codes', () => {
+  const mapped = (code) =>
+    toBackendError(Object.assign(new Error(code), { code }), 'op');
+  for (const [variant, expected] of [
+    ['InvalidTicker', 'INVALID_PARAMS'],
+    // The bridges report rgb-lib's own names.
+    ['RecipientIDDuplicated', 'INVALID_PARAMS'],
+    ['InvalidRecipientID', 'INVALID_PARAMS'],
+    ['Offline', 'WALLET_OFFLINE'],
+    ['UnknownTransfer', 'NATIVE_ERROR'],
+    ['CannotEndTransfer', 'NATIVE_ERROR'],
+    ['UnknownRgbSchema', 'NATIVE_ERROR'],
+  ]) {
+    const error = mapped(`RGB_LIB_${variant}`);
+    assert.equal(error.code, expected, variant);
+    // The variant stays readable on the cause.
+    assert.equal(error.cause.code, `RGB_LIB_${variant}`);
+  }
+});
+test('beta.9: native bridges pass an optional IFA/BFA ticker and a nullable fee', () => {
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const kotlin = source(
+    'android/src/main/java/com/utexo/rgblibrn/RgbLibSessionStore.kt'
+  );
+  const swift = source('ios/RgbLibSwiftHelper.swift');
+  for (const method of ['issueAssetIfa', 'issueAssetBfa']) {
+    assert.ok(kotlin.includes(`w.${method}(optional(p,"ticker"),`), method);
+    assert.ok(
+      swift.includes(`w.${method}(ticker: p.optional("ticker"),`),
+      method
+    );
+  }
+  // NIA and UDA still require a ticker.
+  assert.ok(kotlin.includes('w.issueAssetNia(p.getString("ticker"),'));
+  assert.ok(swift.includes('w.issueAssetNia(ticker: p.string("ticker"),'));
+  assert.ok(
+    source('android/src/main/java/com/utexo/rgblibrn/RgbLibDtos.kt').includes(
+      '"feeSat" to v.feeSat?.let { it.toString() },'
+    )
+  );
+  assert.ok(
+    source('ios/RgbLibDtos.swift').includes(
+      '"feeSat": v.feeSat.map { String($0) as Any } ?? NSNull(),'
+    )
+  );
+  // Every begin reserves: no dry run reaches native (its end would reject
+  // with UnknownTransfer since rgb-lib 0.3.0-beta.9).
+  const begins = [
+    'sendBegin',
+    'createUtxosBegin',
+    'sendBtcBegin',
+    'inflateBegin',
+    'burnBegin',
+    'drainToBegin',
+    'linkBegin',
+  ];
+  assert.doesNotMatch(swift, /dryRun: true/);
+  for (const begin of begins) {
+    // Swift names the argument; Kotlin passes it last, positionally.
+    assert.match(
+      swift,
+      new RegExp(`\\.${begin}\\([^\\n]*dryRun: false\\)`),
+      begin
+    );
+    const calls = kotlin.match(
+      new RegExp(`\\.${begin}\\(online\\(s\\)[^\\n]*`, 'g')
+    );
+    assert.ok(calls?.length, begin);
+    for (const call of calls) assert.match(call, /,false\)/, begin);
+  }
+  assert.equal(swift.match(/dryRun: /g).length, begins.length);
+});
+test('beta.9: a send ended again while it waits for its counterparty returns its result', async () => {
+  // rgb-lib 0.3.0-beta.9 ends a send only while it is Initiated: a retry
+  // after a lost response gets CannotEndTransfer for a send it already ended.
+  const { wallet } = await beginEndWallet({
+    async sendEnd() {
+      throw cannotEnd();
+    },
+    async listTransfers() {
+      return [
+        nativeTransfer({
+          kind: 'Send',
+          status: 'WaitingCounterparty',
+          batchTransferIdx: 5,
+        }),
+      ];
+    },
+  });
+  assert.deepEqual(
+    await wallet.beginEnd.onchainSendEnd({ signedPsbt: BUILT.psbt }),
+    { txid: BUILT.txid, batchTransferIdx: 5 }
+  );
+  await wallet.dispose();
+});
+test('entropy: a first end returns it exactly, an end repeated after a lost response has none', async () => {
+  const entropy = '18446744073709551615';
+  let lost = false;
+  const ended = (kind) => async () => {
+    if (lost) throw cannotEnd();
+    return { txid: BUILT.txid, batchTransferIdx: kind, entropy };
+  };
+  const { wallet } = await beginEndWallet({
+    sendEnd: ended(5),
+    inflateEnd: ended(6),
+    burnEnd: ended(21),
+    async listTransfers() {
+      return [
+        nativeTransfer({ kind: 'Send', batchTransferIdx: 5 }),
+        nativeTransfer({ kind: 'Inflation', batchTransferIdx: 6 }),
+        nativeTransfer({ kind: 'Burn', batchTransferIdx: 21 }),
+      ];
+    },
+  });
+  const signed = { signedPsbt: BUILT.psbt };
+  const ends = () => [
+    wallet.beginEnd.onchainSendEnd(signed),
+    wallet.beginEnd.inflateEnd(signed),
+    wallet.beginEnd.burnEnd(signed),
+  ];
+  assert.deepEqual(await Promise.all(ends()), [
+    { txid: BUILT.txid, batchTransferIdx: 5, entropy: 18446744073709551615n },
+    { txid: BUILT.txid, batchTransferIdx: 6, entropy: 18446744073709551615n },
+    { txid: BUILT.txid, batchTransferIdx: 21, entropy: 18446744073709551615n },
+  ]);
+  lost = true;
+  const repeated = await Promise.all(ends());
+  assert.deepEqual(repeated, [
+    { txid: BUILT.txid, batchTransferIdx: 5 },
+    { txid: BUILT.txid, batchTransferIdx: 6 },
+    { txid: BUILT.txid, batchTransferIdx: 21 },
+  ]);
+  for (const result of repeated) assert.equal('entropy' in result, false);
+  await wallet.dispose();
+});
+test('entropy: a native entropy that is not a u64 decimal is refused', async () => {
+  for (const entropy of [null, 7, '-1', '18446744073709551616', '1e3']) {
+    const { wallet } = await beginEndWallet({
+      async burnEnd() {
+        return { txid: BUILT.txid, batchTransferIdx: 21, entropy };
+      },
+    });
+    await assert.rejects(
+      wallet.beginEnd.burnEnd({ signedPsbt: BUILT.psbt }),
+      code('INVALID_NATIVE_RESPONSE')
+    );
+    await wallet.dispose();
+  }
+});
+test('the bridges report rgb-lib error names: the table covers every UniFFI variant', async (t) => {
+  const { rustVariants, uniffiVariants, errorNames } =
+    await import('../scripts/generate-rgb-lib-error-names.mjs');
+  const json = JSON.parse(
+    fs.readFileSync(
+      new URL('../src/bindings/rgb-lib/error-names.json', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(json.sourceRevision, RGB_LIB_REVISION);
+  assert.equal(json.sourceRevision, RGB_LIB_ANDROID_REVISION);
+  // UniFFI's UpperCamelCase hides rgb-lib's capitals; the values are rgb-lib's.
+  assert.equal(json.names.RecipientIdDuplicated, 'RecipientIDDuplicated');
+  assert.equal(json.names.Io, 'IO');
+  assert.equal(json.names.UnknownRgbSchema, 'UnknownRgbSchema');
+  for (const [uniffi, rust] of Object.entries(json.names))
+    assert.equal(uniffi.toLowerCase(), rust.toLowerCase());
+  // The generator fails on a UniFFI variant that rgb-lib does not have.
+  const rust = rustVariants(
+    '#[derive(Debug)]\npub enum Error {\n    /// doc\n    RecipientIDDuplicated,\n    IO {\n        details: String,\n    },\n}\n'
+  );
+  assert.deepEqual(rust, ['RecipientIDDuplicated', 'IO']);
+  assert.deepEqual(errorNames(rust, ['RecipientIdDuplicated', 'Io']), {
+    RecipientIdDuplicated: 'RecipientIDDuplicated',
+    Io: 'IO',
+  });
+  assert.throws(() => errorNames(rust, ['NewVariant']), /NewVariant/);
+  // Both bridges translate through the generated table.
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  assert.match(
+    source('android/src/main/java/com/utexo/rgblibrn/RgbLibSessionStore.kt'),
+    /"RGB_LIB_" \+ rgbLibErrorName\(error\.javaClass\.simpleName\)/
+  );
+  assert.match(
+    source('ios/RgbLibSwiftHelper.swift'),
+    /"RGB_LIB_" \+ rgbLibErrorName\(/
+  );
+  // The installed iOS bindings (`npm run bindings:rgb-lib`, macOS) have no
+  // variant the table lacks.
+  const file = new URL(
+    '../ios/RgbLibBindings/RGBLib.xcframework/ios-arm64_x86_64-simulator/RGBLib.framework/Modules/RGBLib.swiftmodule/x86_64-apple-ios-simulator.swiftinterface',
+    import.meta.url
+  );
+  if (!fs.existsSync(file)) return t.skip('iOS bindings not installed');
+  assert.deepEqual(
+    uniffiVariants(fs.readFileSync(file, 'utf8')).sort(),
+    Object.keys(json.names).sort()
+  );
 });

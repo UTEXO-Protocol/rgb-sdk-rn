@@ -251,7 +251,8 @@ export function ifa(value: NativeAsset): AssetIfa {
   known(value.schema, ['Ifa'], 'asset schema');
   return {
     ...baseAsset(value),
-    ticker: required(value.ticker, 'ticker'),
+    // IFA and BFA may have no ticker (rgb-lib 0.3.0-beta.9): null, as in core.
+    ticker: value.ticker ?? null,
     initialSupply: nativeU64(
       required(value.initialSupply, 'initialSupply'),
       'initialSupply'
@@ -314,7 +315,9 @@ export function assetMetadata(value: NativeAssetMetadata): AssetMetadata {
     ),
     name: value.name,
     precision: value.precision,
-    ticker: value.ticker ?? undefined,
+    // Always present: null for CFA and for an IFA/BFA issued without a ticker
+    // (rgb-lib 0.3.0-beta.9). The iOS bridge may drop the null field.
+    ticker: value.ticker ?? null,
     details: value.details ?? undefined,
     timestamp: safeNumber(value.timestamp, 'timestamp'),
     initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
@@ -360,7 +363,8 @@ export function bfa(value: NativeAsset): AssetBfa {
   known(value.schema, ['Bfa'], 'asset schema');
   return {
     ...baseAsset(value),
-    ticker: required(value.ticker, 'ticker'),
+    // IFA and BFA may have no ticker (rgb-lib 0.3.0-beta.9): null, as in core.
+    ticker: value.ticker ?? null,
     ...(value.initialSupply !== null && {
       initialSupply: nativeU64(value.initialSupply, 'initialSupply'),
     }),
@@ -412,7 +416,12 @@ export function psbtInspection(
     })),
     totalInputSat: safeAmount(value.totalInputSat, 'totalInputSat'),
     totalOutputSat: safeAmount(value.totalOutputSat, 'totalOutputSat'),
-    feeSat: safeAmount(value.feeSat, 'feeSat'),
+    // null when the outputs exceed the inputs (rgb-lib 0.3.0-beta.9); the iOS
+    // bridge may drop the null field.
+    feeSat:
+      value.feeSat === null || value.feeSat === undefined
+        ? null
+        : safeAmount(value.feeSat, 'feeSat'),
     signatureCount: value.signatureCount,
     sizeVbytes: safeAmount(value.sizeVbytes, 'sizeVbytes'),
   };
@@ -450,7 +459,7 @@ export function sendBegin(value: NativeSendBegin) {
   }
   return { psbt: value.psbt, batchTransferIdx: value.batchTransferIdx };
 }
-/** Public result of a broadcast operation; the native entropy stays internal. */
+/** Result of a broadcast operation, with rgb-lib's u64 entropy as a bigint. */
 export function operation(value: NativeOperation) {
   if (
     typeof value?.txid !== 'string' ||
@@ -465,7 +474,11 @@ export function operation(value: NativeOperation) {
       'RGB_L1'
     );
   }
-  return { txid: value.txid, batchTransferIdx: value.batchTransferIdx };
+  return {
+    txid: value.txid,
+    batchTransferIdx: value.batchTransferIdx,
+    entropy: nativeU64(value.entropy, 'entropy'),
+  };
 }
 /** A prepared burn; rgb-lib names its batch whenever it is not a dry run. */
 export function burnBegin(value: NativeBurnBegin) {
@@ -523,7 +536,7 @@ export function invoice(
             AssetSchema.Cfa,
             AssetSchema.Ifa,
             AssetSchema.Uda,
-            'Bfa',
+            AssetSchema.Bfa,
           ] as const,
           'invoice schema'
         );

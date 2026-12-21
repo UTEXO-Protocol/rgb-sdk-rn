@@ -41,8 +41,8 @@ private func rgbRolledBack(_ error: Error) -> String {
   }
   return rgbJsonText(["message": "The restored wallet does not open; the previous wallet was put back", "cause": cause])
 }
-/// `RGB_LIB_<Variant>`, matching the Kotlin exception subclass name for the same
-/// Rust variant. Used for rejections and for per-transfer refresh failures.
+/// `RGB_LIB_<Variant>` with rgb-lib's own variant name (`RecipientIDDuplicated`,
+/// not UniFFI's `RecipientIdDuplicated`), matching the Kotlin bridge. Used for rejections and for per-transfer refresh failures.
 /// The case name comes from reflection (payload cases) or the bare case text
 /// (payload-free cases), never from a type-qualified description.
 func rgbLibErrorCode(_ error: RGBLib.RgbLibError) -> String {
@@ -52,7 +52,7 @@ func rgbLibErrorCode(_ error: RGBLib.RgbLibError) -> String {
   guard let first = name.first, first.isLetter, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
     return "RGB_LIB_Unknown"
   }
-  return "RGB_LIB_" + name.prefix(1).uppercased() + name.dropFirst()
+  return "RGB_LIB_" + rgbLibErrorName(name.prefix(1).uppercased() + name.dropFirst())
 }
 private struct RgbParams {
   let values: [String: Any]
@@ -797,7 +797,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 12, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 14, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()
@@ -886,7 +886,7 @@ public final class RgbLibSwiftHelper: NSObject {
     case "issueAssetNia": return try rgbDto(w.issueAssetNia(ticker: p.string("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), amounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }))
     case "issueAssetCfa": return try rgbDto(w.issueAssetCfa(name: p.string("name"), details: p.optional("details"), precision: p.number("precision", UInt8.self), amounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, filePath: p.optional("filePath")))
     case "issueAssetUda": return try rgbDto(w.issueAssetUda(ticker: p.string("ticker"), name: p.string("name"), details: p.optional("details"), precision: p.number("precision", UInt8.self), mediaFilePath: p.optional("mediaFilePath"), attachmentsFilePaths: p.strings("attachmentsFilePaths")))
-    case "issueAssetIfa": return try rgbDto(w.issueAssetIfa(ticker: p.string("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), amounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, inflationAmounts: p.strings("inflationAmounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, rejectListUrl: p.optional("rejectListUrl"), linkRight: p.bool("linkRight"), linkedFromContract: p.optional("linkedFromContract"), skipContractChecks: p.bool("skipContractChecks")))
+    case "issueAssetIfa": return try rgbDto(w.issueAssetIfa(ticker: p.optional("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), amounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, inflationAmounts: p.strings("inflationAmounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, rejectListUrl: p.optional("rejectListUrl"), linkRight: p.bool("linkRight"), linkedFromContract: p.optional("linkedFromContract"), skipContractChecks: p.bool("skipContractChecks")))
     case "inflate": return try rgbDto(w.inflate(online: s.requireOnline(), assetId: p.string("assetId"), inflationAmounts: p.strings("amounts").map { guard let n = UInt64($0) else { throw rgbInvalid("Invalid amount") }; return n }, feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self)))
     case "burn": return try rgbDto(w.burn(online: s.requireOnline(), assetId: p.string("assetId"), amount: p.amount("amount"), burnReason: p.optional("burnReason"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self)))
     case "createUtxosBegin": return try w.createUtxosBegin(online: s.requireOnline(), upTo: p.bool("upTo"), num: p.has("num") ? p.number("num", UInt8.self) : nil, size: p.has("size") ? p.number("size", UInt32.self) : nil, feeRate: p.amount("feeRate"), skipSync: p.bool("skipSync"), dryRun: false)
@@ -916,7 +916,7 @@ public final class RgbLibSwiftHelper: NSObject {
     case "provideOutOfBandConsignment": return try provideOutOfBandConsignment(s, w, p)
     case "issueAssetBfa":
       guard let chainId = UInt64(try p.string("chainId")) else { throw rgbInvalid("Invalid chainId") }
-      return try rgbDto(w.issueAssetBfa(ticker: p.string("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), mintRights: p.number("mintRights", UInt8.self), chainId: chainId, contractAddress: p.string("contractAddress"), rejectListAddress: p.optional("rejectListAddress"), linkRight: p.bool("linkRight"), linkedFromContract: p.optional("linkedFromContract"), skipContractChecks: p.bool("skipContractChecks")))
+      return try rgbDto(w.issueAssetBfa(ticker: p.optional("ticker"), name: p.string("name"), precision: p.number("precision", UInt8.self), mintRights: p.number("mintRights", UInt8.self), chainId: chainId, contractAddress: p.string("contractAddress"), rejectListAddress: p.optional("rejectListAddress"), linkRight: p.bool("linkRight"), linkedFromContract: p.optional("linkedFromContract"), skipContractChecks: p.bool("skipContractChecks")))
     case "inspectPsbt": return try rgbDto(w.inspectPsbt(psbt: p.string("psbt")))
     case "getDescriptors": return rgbDto(w.getDescriptors())
     case "link": return try rgbDto(w.link(online: s.requireOnline(), assetId: p.string("assetId"), linkedToContract: p.string("linkedToContract"), feeRate: p.amount("feeRate"), minConfirmations: p.number("minConfirmations", UInt8.self), skipContractChecks: p.bool("skipContractChecks")))

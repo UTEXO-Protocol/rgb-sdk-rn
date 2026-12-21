@@ -258,7 +258,7 @@ internal fun rgbDto(v: PsbtInspection): Map<String, Any?> {
     "outputs" to v.outputs.map { rgbDto(it) },
     "totalInputSat" to v.totalInputSat.toString(),
     "totalOutputSat" to v.totalOutputSat.toString(),
-    "feeSat" to v.feeSat.toString(),
+    "feeSat" to v.feeSat?.let { it.toString() },
     "signatureCount" to v.signatureCount.toDouble(),
     "sizeVbytes" to v.sizeVbytes.toString(),
   )
@@ -488,7 +488,7 @@ internal fun rgbDto(v: AssetIfa): Map<String, Any?> {
     "addedAt" to v.addedAt.toString(),
     "balance" to rgbDto(v.balance),
     "media" to v.media?.let { rgbDto(it) },
-    "ticker" to v.ticker,
+    "ticker" to v.ticker?.let { it },
     "initialSupply" to v.initialSupply.toString(),
     "maxSupply" to v.maxSupply.toString(),
     "knownCirculatingSupply" to v.knownCirculatingSupply.toString(),
@@ -509,7 +509,7 @@ internal fun rgbDto(v: AssetBfa): Map<String, Any?> {
     "addedAt" to v.addedAt.toString(),
     "balance" to rgbDto(v.balance),
     "media" to v.media?.let { rgbDto(it) },
-    "ticker" to v.ticker,
+    "ticker" to v.ticker?.let { it },
     "knownCirculatingSupply" to v.knownCirculatingSupply.toString(),
     "rejectListUrl" to (v.rejectList as? RgbRejectListInfo.Url)?.url,
   )

@@ -1,6 +1,42 @@
 # Changelog
 
-## 1.0.0-beta.46 (unreleased)
+## 1.0.0-beta.47 (unreleased)
+
+### Upgrade
+
+- Requires `@utexo/rgb-sdk-core@1.0.0-beta.14` and native bridge v14. Run `npm run bindings:rgb-lib`, run `pod install` in `ios/`, then rebuild the app.
+- Android (`org.rgbtools:rgb-lib-android`) and iOS (rgb-lib-swift) now use upstream rgb-lib 0.3.0-beta.9. **Back up before upgrading.**
+- **IFA and BFA assets do not carry over.** rgb-lib 0.3.0-beta.9 gives IFA and BFA new schema IDs, and there is no migration. IFA and BFA assets issued or received with an earlier version still list with their balances, but a wallet on this version refuses an IFA or BFA consignment of the old schema, and a wallet on an earlier version refuses one of the new schema (rgb-lib `UnknownRgbSchema`): `refresh()` does not reject, but the incoming transfer never completes and stays pending until it expires or is failed. IFA and BFA therefore cannot move between wallets on 1.0.0-beta.46 or earlier and wallets on this version, in either direction. Spending pre-upgrade IFA or BFA from an upgraded wallet is not verified. Before upgrading, send IFA and BFA to a wallet that stays on 1.0.0-beta.46 or earlier, and complete or fail their pending transfers. NIA, CFA and UDA assets are not affected.
+
+### Breaking
+
+- `cause.code` (`RGB_LIB_<Variant>`, on `NATIVE_ERROR` and other rgb-lib errors, and the `RGB_LIB_<Variant>` failure of a refreshed transfer) now names the variant exactly as rgb-lib does, not as the native bindings spell it. Six names change: `RGB_LIB_Io` → `RGB_LIB_IO`, `RGB_LIB_InvalidRecipientId` → `RGB_LIB_InvalidRecipientID`, `RGB_LIB_RecipientIdAlreadyUsed` → `RGB_LIB_RecipientIDAlreadyUsed`, `RGB_LIB_RecipientIdDuplicated` → `RGB_LIB_RecipientIDDuplicated`, `RGB_LIB_TransferIdDeleted` → `RGB_LIB_TransferIDDeleted`, `RGB_LIB_TransferIdInUse` → `RGB_LIB_TransferIDInUse`. The others, `RGB_LIB_UnknownRgbSchema` included, do not change. SDK codes such as `INVALID_PARAMS` do not change.
+- `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it.
+- `getAssetMetadata().ticker` is `string | null` and always present: `null` for a CFA asset and for an IFA or BFA asset issued without a ticker, as rgb-lib returns it (it was omitted).
+- Types follow rgb-lib's shapes. The values returned do not change; only the types are stricter:
+  - `WalletAssignment.type` (`AssignmentType`) has no `'ReplaceRight'`, which rgb-lib does not have, and includes `'LinkRight'` and `'MintRight'`.
+  - An asset's `media` (`Media`) always has `filePath`, `digest` and `mime`.
+  - `blindReceive()` and `witnessReceive()` give `expirationTimestamp` as a `number`, never `null`, and `publicKey`; `address` is there for a witness receive and absent for a blind one.
+  - A BFA asset's `knownCirculatingSupply` is always present.
+  - `AssetSchema.Bfa` is added; a BFA invoice's `assetSchema` is `AssetSchema.Bfa`.
+- Operation results carry rgb-lib's `entropy` (u64) as a `bigint`: `onchainSend()`, `onchainSendBatch()`, `inflate()`, `burn()`, `link()`, `linkEnd()` and a broadcasting `provideOutOfBandAck()` always have it. `onchainSend()` and `burn()` returned it as a decimal string. `onchainSendEnd()`, `inflateEnd()` and `burnEnd()` return `{ txid, batchTransferIdx, entropy? }` (`OperationEndResult`): `entropy` is absent when the end is repeated after a lost response, since the result is then rebuilt from the wallet's transfers, which do not keep it. A native result whose `txid`, `batchTransferIdx` or `entropy` is invalid now rejects with `INVALID_NATIVE_RESPONSE` for `onchainSend()` and `burn()` too.
+- `inspectPsbt()` returns `feeSat: number | null`: `null` when the outputs exceed the inputs (it was `0`). The field is always present, so check for `null`, not `'feeSat' in`. PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
+
+### Added
+
+- `issueAssetIfa()` and `issueAssetBfa()` take an optional `ticker`: omit it or pass `null` to issue without one. A given ticker has 1 to 16 Unicode characters, in any case (IFA no longer requires capital letters). An invalid one rejects with `INVALID_PARAMS` (`cause.code` is `RGB_LIB_InvalidTicker`). NIA and UDA still require a ticker.
+
+### Changed
+
+- End steps follow rgb-lib 0.3.0-beta.9. An end whose PSBT is of no operation the wallet began, or whose failed batch was deleted, rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownTransfer`) and broadcasts nothing. `onchainSendEnd()` ends only a send still waiting for its end step: for a send failed with `failTransfers()` it rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_CannotEndTransfer`). Repeating `onchainSendEnd()` after a lost response still returns the send's result, also while it waits for the counterparty. The begin steps of this SDK already reserve their inputs (none is a dry run), so their flows do not change.
+- rgb-lib's `RecipientIDDuplicated`, which the SDK's own duplicate check normally reports first, maps to `INVALID_PARAMS` instead of `NATIVE_ERROR`, and rgb-lib's `Offline` to `WALLET_OFFLINE`.
+- `witnessData.blinding` of `onchainSend()` and of an `onchainSendBatch()` recipient takes a `bigint` or a decimal string as well as a number, so a u64 blinding above 2^53 stays exact. `null` means no blinding, as when it is omitted (it rejected with `INVALID_AMOUNT`).
+- A BTC begin (`sendBtcBegin()`, `createUtxosBegin()`, `drainToBegin()`) succeeds when another pending operation already reserved some of its inputs; only a drain selects such inputs, and they keep the earlier reservation.
+- The default `signet` indexer is UTEXO's Esplora `https://sandbox.esplora-01.mint.utexo.com` (it was the Electrum server `ssl://stage.electrs-signet.mint.utexo.com:60602`). Signet wallets that use the default switch to it; an explicit `indexerUrl` or `indexer` does not change. The proxy stays `rpcs://sandbox.rgb-proxy.utexo.com/json-rpc`.
+- Android: the library compiles against API 36 by default (`RgbLib_compileSdkVersion`, was 35), which `org.rgbtools:rgb-lib-android` requires since 0.3.0-beta.8. An app's `compileSdkVersion` (`rootProject.ext`) still takes precedence; it must be 36 or later.
+- rgb-lib 0.3.0-beta.9 fixes: a released transaction is checked against the sender key of the consignment and accepted only for the transfer's own txid; a send cancelled when it was ended can be failed after its recipients ACKed, and `refresh()` never broadcasts it; recipient amounts over u64 reject instead of crashing; backups with short reads encrypt and decrypt correctly.
+
+## 1.0.0-beta.46 (2026-12-18)
 
 ### Upgrade
 

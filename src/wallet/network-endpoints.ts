@@ -20,7 +20,7 @@ export const DEFAULT_INDEXER_URLS: Readonly<
   ...CORE_DEFAULT_INDEXER_URLS,
   mainnet: 'ssl://electrum.iriswallet.com:50003',
   utexo: 'https://dev.esplora-01.mint.utexo.com',
-  signet: 'ssl://stage.electrs-signet.mint.utexo.com:60602',
+  signet: 'https://sandbox.esplora-01.mint.utexo.com',
 });
 
 /**

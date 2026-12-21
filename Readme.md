@@ -25,7 +25,7 @@ An RGB wallet for React Native, powered by native [rgb-lib](https://github.com/U
 ## Installation
 
 ```bash
-npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.13
+npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.14
 npm install react-native-get-random-values buffer
 cd ios && pod install
 ```
@@ -145,6 +145,8 @@ const asset = await wallet.issueAssetNia({
 ```
 
 `issueAssetCfa`, `issueAssetUda` and `issueAssetIfa` issue the other schemas.
+
+NIA and UDA need a `ticker`. For IFA and BFA (`issueAssetBfa`) it is optional: an asset issued without one lists with `ticker: null`, and `getAssetMetadata()` gives `ticker: null` for it and for CFA. A ticker has 1 to 16 Unicode characters, in any case.
 
 ## Back up and restore
 
@@ -353,7 +355,7 @@ const result = await wallet.beginEnd.burnEnd({ signedPsbt });
 
 `onchainSendBegin` and `onchainSendBatchBegin` return `{ psbt, batchTransferIdx }` the same way.
 
-After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
+After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. That result has no `entropy`, which the wallet does not keep; the first end's result has it. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
 
 `sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. `failTransfers` does not release them. If the user declines, use `abortPendingVanillaTx`:
 
@@ -405,11 +407,18 @@ try {
 | `INVALID_AMOUNT`, `AMOUNT_OVERFLOW`        | An amount is invalid, or a native value does not fit the number field                     |
 | `KEYS_UNAVAILABLE`                         | The mnemonic reader failed; see `cause`                                                   |
 | `UNSUPPORTED_CAPABILITY`                   | Not possible here, for example sending from a watch-only wallet                           |
-| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause` holds the rgb-lib error                                |
+| `NATIVE_ERROR`                             | rgb-lib rejected the call; `cause.code` is `RGB_LIB_<Variant>` (below)                    |
+| `SEND_CANCELLED`                           | The send can never complete; begin a new one                                              |
 | `VSS_BACKUP_NOT_FOUND`                     | The VSS server has no backup for this wallet                                              |
 | `VSS_VERSION_CONFLICT`                     | The server has a backup version this wallet does not know; see VSS                        |
 | `VSS_AUTH`, `VSS_NETWORK`, `VSS_ERROR`     | The VSS server refused the key, could not be reached, or failed                           |
 | `INVALID_BACKUP`                           | The backup does not decrypt or restore; the wallet is unchanged                           |
+
+For `NATIVE_ERROR`, `cause.code` is `RGB_LIB_` and the rgb-lib error variant, spelled exactly as rgb-lib spells it (`RGB_LIB_RecipientIDDuplicated`), not as the native bindings spell it. For example:
+
+- `RGB_LIB_UnknownTransfer`: the end step's PSBT is of no operation this wallet began, or its failed batch was deleted. Nothing was broadcast.
+- `RGB_LIB_CannotEndTransfer`: the transfer is no longer waiting for its end step, for example a send failed with `failTransfers()`. A repeated end of a send that already succeeded returns its result instead.
+- `RGB_LIB_UnknownRgbSchema`: a consignment or fascia of an asset schema this rgb-lib does not know, such as an IFA or BFA of rgb-lib 0.3.0-beta.8 or earlier (see the CHANGELOG). During `refresh()` such an incoming transfer stays pending instead.
 
 Prefer `isEngineError` to `instanceof`: it also works when the app bundles two copies of the SDK.
 

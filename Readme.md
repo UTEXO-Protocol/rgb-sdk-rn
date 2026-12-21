@@ -146,7 +146,7 @@ const asset = await wallet.issueAssetNia({
 
 `issueAssetCfa`, `issueAssetUda` and `issueAssetIfa` issue the other schemas.
 
-NIA and UDA need a `ticker`. For IFA and BFA (`issueAssetBfa`) it is optional: an asset issued without one lists with `ticker: null`. A ticker has 1 to 16 Unicode characters, in any case.
+NIA and UDA need a `ticker`. For IFA and BFA (`issueAssetBfa`) it is optional: an asset issued without one lists with `ticker: null`, and `getAssetMetadata()` gives `ticker: null` for it and for CFA. A ticker has 1 to 16 Unicode characters, in any case.
 
 ## Back up and restore
 

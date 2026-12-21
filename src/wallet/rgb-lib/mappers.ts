@@ -315,7 +315,9 @@ export function assetMetadata(value: NativeAssetMetadata): AssetMetadata {
     ),
     name: value.name,
     precision: value.precision,
-    ticker: value.ticker ?? undefined,
+    // Always present: null for CFA and for an IFA/BFA issued without a ticker
+    // (rgb-lib 0.3.0-beta.9). The iOS bridge may drop the null field.
+    ticker: value.ticker ?? null,
     details: value.details ?? undefined,
     timestamp: safeNumber(value.timestamp, 'timestamp'),
     initialSupply: nativeU64(value.initialSupply, 'initialSupply'),

@@ -11,7 +11,8 @@
 ### Breaking
 
 - `cause.code` (`RGB_LIB_<Variant>`, on `NATIVE_ERROR` and other rgb-lib errors, and the `RGB_LIB_<Variant>` failure of a refreshed transfer) now names the variant exactly as rgb-lib does, not as the native bindings spell it. Six names change: `RGB_LIB_Io` → `RGB_LIB_IO`, `RGB_LIB_InvalidRecipientId` → `RGB_LIB_InvalidRecipientID`, `RGB_LIB_RecipientIdAlreadyUsed` → `RGB_LIB_RecipientIDAlreadyUsed`, `RGB_LIB_RecipientIdDuplicated` → `RGB_LIB_RecipientIDDuplicated`, `RGB_LIB_TransferIdDeleted` → `RGB_LIB_TransferIDDeleted`, `RGB_LIB_TransferIdInUse` → `RGB_LIB_TransferIDInUse`. The others, `RGB_LIB_UnknownRgbSchema` included, do not change. SDK codes such as `INVALID_PARAMS` do not change.
-- `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it. `getAssetMetadata()` omits it in that case.
+- `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it.
+- `getAssetMetadata().ticker` is `string | null` and always present: `null` for a CFA asset and for an IFA or BFA asset issued without a ticker, as rgb-lib returns it (it was omitted).
 - `inspectPsbt()` returns `feeSat: number | null`: `null` when the outputs exceed the inputs (it was `0`). The field is always present, so check for `null`, not `'feeSat' in`. PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
 
 ### Added

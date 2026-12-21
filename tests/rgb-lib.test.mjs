@@ -5710,6 +5710,53 @@ test('beta.9: listed IFA and BFA keep a null ticker; NIA and UDA still need one'
       (error) => error.code === 'INVALID_NATIVE_RESPONSE'
     );
 });
+test('beta.9: asset metadata always has a ticker, null without one', () => {
+  const metadata = (fields) =>
+    map.assetMetadata({
+      assetSchema: 'Cfa',
+      initialSupply: '10',
+      maxSupply: '10',
+      knownCirculatingSupply: '10',
+      timestamp: '1700000000',
+      name: 'Collectible',
+      precision: 0,
+      ticker: null,
+      details: null,
+      rejectListUrl: null,
+      linkedFromContract: null,
+      linkedToContract: null,
+      ...fields,
+    });
+  const cfa = metadata({});
+  assert.ok('ticker' in cfa);
+  assert.equal(cfa.ticker, null);
+  assert.equal(metadata({ assetSchema: 'Ifa' }).ticker, null);
+  assert.equal(metadata({ assetSchema: 'Bfa', ticker: 'BFA' }).ticker, 'BFA');
+  // The iOS bridge may drop a null field: it still reads as null.
+  const missing = metadata({ assetSchema: 'Ifa', ticker: undefined });
+  assert.ok('ticker' in missing);
+  assert.equal(missing.ticker, null);
+  // Both bridges send the metadata ticker as null, not a missing key.
+  const source = (file) =>
+    fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const body = (text, start) => {
+    const from = text.indexOf(start);
+    assert.ok(from >= 0, start);
+    return text.slice(from, text.indexOf('\n}', from));
+  };
+  assert.ok(
+    body(
+      source('android/src/main/java/com/utexo/rgblibrn/RgbLibDtos.kt'),
+      'internal fun rgbDto(v: Metadata)'
+    ).includes('"ticker" to v.ticker?.let { it },')
+  );
+  assert.ok(
+    body(
+      source('ios/RgbLibDtos.swift'),
+      'func rgbDto(_ v: RGBLib.Metadata)'
+    ).includes('"ticker": v.ticker.map { $0 as Any } ?? NSNull(),')
+  );
+});
 test('beta.9: inspectPsbt gives feeSat null when the outputs exceed the inputs', async () => {
   const inspection = (feeSat) => ({
     txid: 'a'.repeat(64),

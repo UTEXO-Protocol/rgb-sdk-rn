@@ -19,6 +19,7 @@
   - `blindReceive()` and `witnessReceive()` give `expirationTimestamp` as a `number`, never `null`, and `publicKey`; `address` is there for a witness receive and absent for a blind one.
   - A BFA asset's `knownCirculatingSupply` is always present.
   - `AssetSchema.Bfa` is added; a BFA invoice's `assetSchema` is `AssetSchema.Bfa`.
+- Operation results carry rgb-lib's `entropy` (u64) as a `bigint`: `onchainSend()`, `onchainSendBatch()`, `inflate()`, `burn()`, `link()`, `linkEnd()` and a broadcasting `provideOutOfBandAck()` always have it. `onchainSend()` and `burn()` returned it as a decimal string. `onchainSendEnd()`, `inflateEnd()` and `burnEnd()` return `{ txid, batchTransferIdx, entropy? }` (`OperationEndResult`): `entropy` is absent when the end is repeated after a lost response, since the result is then rebuilt from the wallet's transfers, which do not keep it. A native result whose `txid`, `batchTransferIdx` or `entropy` is invalid now rejects with `INVALID_NATIVE_RESPONSE` for `onchainSend()` and `burn()` too.
 - `inspectPsbt()` returns `feeSat: number | null`: `null` when the outputs exceed the inputs (it was `0`). The field is always present, so check for `null`, not `'feeSat' in`. PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
 
 ### Added

@@ -13,6 +13,8 @@ import type {
   OnchainSendBatchRequestModel,
   OnchainSendBeginResult,
   OnchainSendRequestModel,
+  OperationEndResult,
+  OperationResult,
   Outpoint,
   Network,
   RefreshOptions,
@@ -195,8 +197,12 @@ export interface RgbLibRnBeginEndFlows
   ): Promise<OnchainSendBeginResult>;
   /** Prepares a burn and reserves its inputs; nothing is signed or sent. */
   burnBegin(params: BurnParams): Promise<BurnBeginResult>;
-  /** Broadcasts a burn signed after `burnBegin`. */
-  burnEnd(params: { signedPsbt: string }): Promise<BurnResult>;
+  /**
+   * Broadcasts a burn signed after `burnBegin`. `entropy` is absent when the
+   * end is repeated after a lost response: the result is then rebuilt from
+   * the wallet's transfers, which do not keep it.
+   */
+  burnEnd(params: { signedPsbt: string }): Promise<OperationEndResult>;
 }
 export interface WalletBitcoin extends Omit<
   IBitcoinWallet,
@@ -378,7 +384,7 @@ export interface WalletRgbLibOnly {
    */
   provideOutOfBandAck(
     recipientId: string
-  ): Promise<{ txid: string; batchTransferIdx: number } | undefined>;
+  ): Promise<OperationResult | undefined>;
   /**
    * Out of band, receiver side: takes the consignment the sender handed
    * over (bytes or base64) for an invoice made with `outOfBand: true`,
@@ -409,18 +415,14 @@ export interface WalletRgbLibOnly {
    * Links an IFA or BFA asset that has the link right to another contract.
    * Mainnet needs `allowRecklessSchemas`.
    */
-  link(
-    params: RgbLibRnLinkParams
-  ): Promise<{ txid: string; batchTransferIdx: number }>;
+  link(params: RgbLibRnLinkParams): Promise<OperationResult>;
   /**
    * {@link link} in two steps: the unsigned PSBT to sign elsewhere; release
    * its inputs with `failTransfers` if it is not approved.
    */
   linkBegin(params: RgbLibRnLinkParams): Promise<RgbLibRnLinkBeginResult>;
   /** Broadcasts a signed {@link linkBegin} PSBT. */
-  linkEnd(params: {
-    signedPsbt: string;
-  }): Promise<{ txid: string; batchTransferIdx: number }>;
+  linkEnd(params: { signedPsbt: string }): Promise<OperationResult>;
 }
 export interface WalletNetwork {
   getNetwork(): Network;

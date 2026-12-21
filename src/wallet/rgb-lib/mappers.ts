@@ -459,7 +459,7 @@ export function sendBegin(value: NativeSendBegin) {
   }
   return { psbt: value.psbt, batchTransferIdx: value.batchTransferIdx };
 }
-/** Public result of a broadcast operation; the native entropy stays internal. */
+/** Result of a broadcast operation, with rgb-lib's u64 entropy as a bigint. */
 export function operation(value: NativeOperation) {
   if (
     typeof value?.txid !== 'string' ||
@@ -474,7 +474,11 @@ export function operation(value: NativeOperation) {
       'RGB_L1'
     );
   }
-  return { txid: value.txid, batchTransferIdx: value.batchTransferIdx };
+  return {
+    txid: value.txid,
+    batchTransferIdx: value.batchTransferIdx,
+    entropy: nativeU64(value.entropy, 'entropy'),
+  };
 }
 /** A prepared burn; rgb-lib names its batch whenever it is not a dry run. */
 export function burnBegin(value: NativeBurnBegin) {

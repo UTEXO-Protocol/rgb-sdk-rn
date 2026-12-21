@@ -355,7 +355,7 @@ const result = await wallet.beginEnd.burnEnd({ signedPsbt });
 
 `onchainSendBegin` and `onchainSendBatchBegin` return `{ psbt, batchTransferIdx }` the same way.
 
-After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
+After an interruption, call `burnEnd`, `onchainSendEnd` or `inflateEnd` again with the same signed PSBT: it resolves with the result if the operation was already submitted. That result has no `entropy`, which the wallet does not keep; the first end's result has it. `wallet.psbt` is `undefined` on a watch-only wallet, which signs elsewhere and can still use `beginEnd`.
 
 `sendBtcBegin` and `createUtxosBegin` reserve their BTC inputs until their end step. `failTransfers` does not release them. If the user declines, use `abortPendingVanillaTx`:
 

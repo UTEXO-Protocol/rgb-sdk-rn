@@ -84,6 +84,8 @@ function rgbLibOpenCheck(network, schemas = ALL_SCHEMAS, reckless = false) {
       code: 'RGB_LIB_CannotUseSchemaOnMainnet',
     });
 }
+const SEND_TXID = 'e'.repeat(64);
+const BURN_TXID = 'd'.repeat(64);
 function fixture(overrides = {}) {
   const calls = [];
   const native = {
@@ -137,7 +139,7 @@ function fixture(overrides = {}) {
     async send(...args) {
       calls.push(['send', ...args]);
       return {
-        txid: 'txid',
+        txid: SEND_TXID,
         batchTransferIdx: 17,
         entropy: '18446744073709551615',
       };
@@ -161,7 +163,7 @@ function fixture(overrides = {}) {
     },
     async burn(...args) {
       calls.push(['burn', ...args]);
-      return { txid: 'burn-txid', batchTransferIdx: 21 };
+      return { txid: BURN_TXID, batchTransferIdx: 21, entropy: '3' };
     },
     async getConsignment(...args) {
       calls.push(['consignment', ...args]);
@@ -1098,7 +1100,7 @@ test('a witness blinding is u64: bigint and decimal strings pass exactly, null i
   const { wallet, calls } = fixture({
     async sendBatch(...args) {
       batches.push(args[5]);
-      return { txid: 'f'.repeat(64), batchTransferIdx: 1 };
+      return { txid: 'f'.repeat(64), batchTransferIdx: 1, entropy: '1' };
     },
     async getAssetMetadata() {
       return { assetSchema: 'Nia' };
@@ -1186,9 +1188,9 @@ test('native operation results and full invoice reach the public API unchanged',
   const invoice = 'rgb:full-invoice?pk=preserved&enc=required&expiry=123';
   const result = await wallet.onchainSend({ invoice, amount: 7, feeRate: 2 });
   assert.deepEqual(result, {
-    txid: 'txid',
+    txid: SEND_TXID,
     batchTransferIdx: 17,
-    entropy: '18446744073709551615',
+    entropy: 18446744073709551615n,
   });
   const sent = calls.find((c) => Array.isArray(c) && c[0] === 'send');
   assert.equal(sent[2], invoice);
@@ -2157,8 +2159,9 @@ test('burn validates input and maps burnRecipient before a single native call', 
   }
   assert.equal(burns().length, 0);
   assert.deepEqual(await wallet.burn(burnParams), {
-    txid: 'burn-txid',
+    txid: BURN_TXID,
     batchTransferIdx: 21,
+    entropy: 3n,
   });
   assert.deepEqual(burns()[0], [
     'burn',
@@ -2238,6 +2241,7 @@ test('inflate converts inputs exactly and returns only the public result', async
   assert.deepEqual(await wallet.inflate({ ...request, feeRate: 5 }), {
     txid,
     batchTransferIdx: 4,
+    entropy: 1n,
   });
   assert.deepEqual(calls.at(-1), [
     'inflate',
@@ -3742,11 +3746,12 @@ test('burnBegin refuses a native result without a batch', async () => {
   await wallet.dispose();
 });
 
-test('burnEnd keeps the native entropy internal', async () => {
+test('burnEnd returns the native entropy as a bigint', async () => {
   const { wallet } = await beginEndWallet();
   assert.deepEqual(await wallet.beginEnd.burnEnd({ signedPsbt: BUILT.psbt }), {
     txid: BUILT.txid,
     batchTransferIdx: 21,
+    entropy: 1n,
   });
   await wallet.dispose();
 });
@@ -4447,6 +4452,7 @@ test('out-of-band ACK and consignment reach rgb-lib and map their results', asyn
   assert.deepEqual(await wallet.provideOutOfBandAck('recipient'), {
     txid: 'a'.repeat(64),
     batchTransferIdx: 4,
+    entropy: 1n,
   });
   assert.deepEqual(
     await wallet.provideOutOfBandConsignment(new Uint8Array([1, 2, 3]), {
@@ -4699,6 +4705,7 @@ test('link, linkBegin and linkEnd pass their arguments and map results', async (
   assert.deepEqual(await wallet.link(link), {
     txid: 'b'.repeat(64),
     batchTransferIdx: 5,
+    entropy: 2n,
   });
   assert.deepEqual(
     await wallet.linkBegin({ ...link, skipContractChecks: true }),
@@ -5534,7 +5541,7 @@ test('onchainSendBatch checks every recipient before connecting, then sends one 
         expirationTimestamp: at,
       }
     ),
-    { txid: 'f'.repeat(64), batchTransferIdx: 9 }
+    { txid: 'f'.repeat(64), batchTransferIdx: 9, entropy: 1n }
   );
   assert.equal(onlineCalls(calls).length, 1);
   assert.deepEqual(sent[0], [
@@ -5946,6 +5953,60 @@ test('beta.9: a send ended again while it waits for its counterparty returns its
     { txid: BUILT.txid, batchTransferIdx: 5 }
   );
   await wallet.dispose();
+});
+test('entropy: a first end returns it exactly, an end repeated after a lost response has none', async () => {
+  const entropy = '18446744073709551615';
+  let lost = false;
+  const ended = (kind) => async () => {
+    if (lost) throw cannotEnd();
+    return { txid: BUILT.txid, batchTransferIdx: kind, entropy };
+  };
+  const { wallet } = await beginEndWallet({
+    sendEnd: ended(5),
+    inflateEnd: ended(6),
+    burnEnd: ended(21),
+    async listTransfers() {
+      return [
+        nativeTransfer({ kind: 'Send', batchTransferIdx: 5 }),
+        nativeTransfer({ kind: 'Inflation', batchTransferIdx: 6 }),
+        nativeTransfer({ kind: 'Burn', batchTransferIdx: 21 }),
+      ];
+    },
+  });
+  const signed = { signedPsbt: BUILT.psbt };
+  const ends = () => [
+    wallet.beginEnd.onchainSendEnd(signed),
+    wallet.beginEnd.inflateEnd(signed),
+    wallet.beginEnd.burnEnd(signed),
+  ];
+  assert.deepEqual(await Promise.all(ends()), [
+    { txid: BUILT.txid, batchTransferIdx: 5, entropy: 18446744073709551615n },
+    { txid: BUILT.txid, batchTransferIdx: 6, entropy: 18446744073709551615n },
+    { txid: BUILT.txid, batchTransferIdx: 21, entropy: 18446744073709551615n },
+  ]);
+  lost = true;
+  const repeated = await Promise.all(ends());
+  assert.deepEqual(repeated, [
+    { txid: BUILT.txid, batchTransferIdx: 5 },
+    { txid: BUILT.txid, batchTransferIdx: 6 },
+    { txid: BUILT.txid, batchTransferIdx: 21 },
+  ]);
+  for (const result of repeated) assert.equal('entropy' in result, false);
+  await wallet.dispose();
+});
+test('entropy: a native entropy that is not a u64 decimal is refused', async () => {
+  for (const entropy of [null, 7, '-1', '18446744073709551616', '1e3']) {
+    const { wallet } = await beginEndWallet({
+      async burnEnd() {
+        return { txid: BUILT.txid, batchTransferIdx: 21, entropy };
+      },
+    });
+    await assert.rejects(
+      wallet.beginEnd.burnEnd({ signedPsbt: BUILT.psbt }),
+      code('INVALID_NATIVE_RESPONSE')
+    );
+    await wallet.dispose();
+  }
 });
 test('the bridges report rgb-lib error names: the table covers every UniFFI variant', async (t) => {
   const { rustVariants, uniffiVariants, errorNames } =

@@ -2,6 +2,7 @@ import { isEngineError } from '@utexo/rgb-sdk-core';
 import { decodeNativeBase64, encodeBase64 } from './base64';
 import type {
   CreateUtxosBeginRequestModel,
+  OperationEndResult,
   DrainToParams,
   EstimateFeeResult,
   InflateAssetIfaRequestModel,
@@ -813,7 +814,7 @@ async function endOnce(
   { signedPsbt, txid }: { signedPsbt: string; txid: string },
   kind: 'Send' | 'Burn' | 'Inflation',
   end: (signedPsbt: string) => Promise<NativeOperation>
-) {
+): Promise<OperationEndResult> {
   try {
     return map.operation(await end(signedPsbt));
   } catch (error) {
@@ -824,6 +825,7 @@ async function endOnce(
         (t) => t.txid === txid && t.kind === kind && SUBMITTED.has(t.status)
       );
     if (!submitted) throw error;
+    // Rebuilt from the transfer, which does not keep the entropy.
     return { txid, batchTransferIdx: submitted.batchTransferIdx };
   }
 }
@@ -1960,20 +1962,22 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           'onchainSend',
           params,
           true,
-          (native, handle, params, v) =>
-            native.send(
-              handle,
-              params.invoice,
-              params.assetId ?? null,
-              v.amount,
-              v.witnessAmount,
-              v.blinding,
-              v.donation,
-              v.feeRate,
-              v.minConfirmations,
-              // The bridge still takes the flag; only false reaches it (see prepare).
-              false,
-              this.online!.proxyEndpoint
+          async (native, handle, params, v) =>
+            map.operation(
+              await native.send(
+                handle,
+                params.invoice,
+                params.assetId ?? null,
+                v.amount,
+                v.witnessAmount,
+                v.blinding,
+                v.donation,
+                v.feeRate,
+                v.minConfirmations,
+                // The bridge still takes the flag; only false reaches it (see prepare).
+                false,
+                this.online!.proxyEndpoint
+              )
             )
         ),
       onchainSendBatch: (params) =>
@@ -3308,13 +3312,15 @@ export class RgbLibWalletBackend implements OnchainWalletBackend<RgbLibRnUnlockP
           },
           async (native, handle, params) => {
             this.assertBurnRuntime();
-            return native.burn(
-              handle,
-              params.assetId,
-              rgbAmount(params.amount, 'amount', true),
-              params.burnRecipient ?? null,
-              feeRate(params.feeRate),
-              params.minConfirmations
+            return map.operation(
+              await native.burn(
+                handle,
+                params.assetId,
+                rgbAmount(params.amount, 'amount', true),
+                params.burnRecipient ?? null,
+                feeRate(params.feeRate),
+                params.minConfirmations
+              )
             );
           }
         ),

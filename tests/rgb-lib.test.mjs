@@ -2728,13 +2728,13 @@ test('RGB_L1 fills a missing indexer and proxy from the network defaults', () =>
   );
   assert.equal(
     DEFAULT_INDEXER_URLS.signet,
-    'ssl://stage.electrs-signet.mint.utexo.com:60602'
+    'https://sandbox.esplora-01.mint.utexo.com'
   );
   assert.equal(
     DEFAULT_TRANSPORT_ENDPOINTS.signet,
     'rpcs://sandbox.rgb-proxy.utexo.com/json-rpc'
   );
-  assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'electrum');
+  assert.equal(resolveRgbLibConfig({}, 'signet').indexer.type, 'esplora');
   assert.equal(
     DEFAULT_INDEXER_URLS.mainnet,
     'ssl://electrum.iriswallet.com:50003'

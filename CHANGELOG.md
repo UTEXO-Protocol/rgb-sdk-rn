@@ -13,6 +13,12 @@
 - `cause.code` (`RGB_LIB_<Variant>`, on `NATIVE_ERROR` and other rgb-lib errors, and the `RGB_LIB_<Variant>` failure of a refreshed transfer) now names the variant exactly as rgb-lib does, not as the native bindings spell it. Six names change: `RGB_LIB_Io` → `RGB_LIB_IO`, `RGB_LIB_InvalidRecipientId` → `RGB_LIB_InvalidRecipientID`, `RGB_LIB_RecipientIdAlreadyUsed` → `RGB_LIB_RecipientIDAlreadyUsed`, `RGB_LIB_RecipientIdDuplicated` → `RGB_LIB_RecipientIDDuplicated`, `RGB_LIB_TransferIdDeleted` → `RGB_LIB_TransferIDDeleted`, `RGB_LIB_TransferIdInUse` → `RGB_LIB_TransferIDInUse`. The others, `RGB_LIB_UnknownRgbSchema` included, do not change. SDK codes such as `INVALID_PARAMS` do not change.
 - `ticker` of a listed IFA or BFA asset (`listAssets()`, `issueAssetIfa()`, `issueAssetBfa()`) is `string | null`: `null` for an asset issued without one. Check for `null` before displaying it.
 - `getAssetMetadata().ticker` is `string | null` and always present: `null` for a CFA asset and for an IFA or BFA asset issued without a ticker, as rgb-lib returns it (it was omitted).
+- Types follow rgb-lib's shapes. The values returned do not change; only the types are stricter:
+  - `WalletAssignment.type` (`AssignmentType`) has no `'ReplaceRight'`, which rgb-lib does not have, and includes `'LinkRight'` and `'MintRight'`.
+  - An asset's `media` (`Media`) always has `filePath`, `digest` and `mime`.
+  - `blindReceive()` and `witnessReceive()` give `expirationTimestamp` as a `number`, never `null`, and `publicKey`; `address` is there for a witness receive and absent for a blind one.
+  - A BFA asset's `knownCirculatingSupply` is always present.
+  - `AssetSchema.Bfa` is added; a BFA invoice's `assetSchema` is `AssetSchema.Bfa`.
 - `inspectPsbt()` returns `feeSat: number | null`: `null` when the outputs exceed the inputs (it was `0`). The field is always present, so check for `null`, not `'feeSat' in`. PSBT amounts over the bitcoin supply reject with `INVALID_PARAMS` (`RGB_LIB_InvalidPsbt`).
 
 ### Added
@@ -23,6 +29,7 @@
 
 - End steps follow rgb-lib 0.3.0-beta.9. An end whose PSBT is of no operation the wallet began, or whose failed batch was deleted, rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_UnknownTransfer`) and broadcasts nothing. `onchainSendEnd()` ends only a send still waiting for its end step: for a send failed with `failTransfers()` it rejects with `NATIVE_ERROR` (`cause.code` is `RGB_LIB_CannotEndTransfer`). Repeating `onchainSendEnd()` after a lost response still returns the send's result, also while it waits for the counterparty. The begin steps of this SDK already reserve their inputs (none is a dry run), so their flows do not change.
 - rgb-lib's `RecipientIDDuplicated`, which the SDK's own duplicate check normally reports first, maps to `INVALID_PARAMS` instead of `NATIVE_ERROR`, and rgb-lib's `Offline` to `WALLET_OFFLINE`.
+- `witnessData.blinding` of `onchainSend()` and of an `onchainSendBatch()` recipient takes a `bigint` or a decimal string as well as a number, so a u64 blinding above 2^53 stays exact. `null` means no blinding, as when it is omitted (it rejected with `INVALID_AMOUNT`).
 - A BTC begin (`sendBtcBegin()`, `createUtxosBegin()`, `drainToBegin()`) succeeds when another pending operation already reserved some of its inputs; only a drain selects such inputs, and they keep the earlier reservation.
 - The default `signet` indexer is UTEXO's Esplora `https://sandbox.esplora-01.mint.utexo.com` (it was the Electrum server `ssl://stage.electrs-signet.mint.utexo.com:60602`). Signet wallets that use the default switch to it; an explicit `indexerUrl` or `indexer` does not change. The proxy stays `rpcs://sandbox.rgb-proxy.utexo.com/json-rpc`.
 - Android: the library compiles against API 36 by default (`RgbLib_compileSdkVersion`, was 35), which `org.rgbtools:rgb-lib-android` requires since 0.3.0-beta.8. An app's `compileSdkVersion` (`rootProject.ext`) still takes precedence; it must be 36 or later.

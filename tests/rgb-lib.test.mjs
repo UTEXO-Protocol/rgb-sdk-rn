@@ -1093,6 +1093,72 @@ test('queued transactions own their input even when the caller mutates the origi
   assert.equal(sent[4], '7');
   assert.equal(sent[5], '1000');
 });
+test('a witness blinding is u64: bigint and decimal strings pass exactly, null is none', async () => {
+  const batches = [];
+  const { wallet, calls } = fixture({
+    async sendBatch(...args) {
+      batches.push(args[5]);
+      return { txid: 'f'.repeat(64), batchTransferIdx: 1 };
+    },
+    async getAssetMetadata() {
+      return { assetSchema: 'Nia' };
+    },
+    async decodeInvoice(handle, invoice) {
+      return {
+        ...nativeInvoice('regtest'),
+        transportEndpoints: ['rpc://proxy'],
+        assetId: 'rgb:x',
+        recipientId: invoice,
+      };
+    },
+  });
+  await wallet.init();
+  await wallet.unlock(config);
+  const max = 18446744073709551615n;
+  const sends = () =>
+    calls.filter((c) => Array.isArray(c) && c[0] === 'send').map((c) => c[6]);
+  for (const blinding of [max, '9007199254740993', 7, null])
+    await wallet.onchainSend({
+      invoice: 'rgb:a',
+      amount: 1,
+      witnessData: { amountSat: 1000, blinding },
+    });
+  assert.deepEqual(sends(), [
+    '18446744073709551615',
+    '9007199254740993',
+    '7',
+    null,
+  ]);
+  await wallet.onchainSendBatch({
+    recipients: [
+      {
+        invoice: 'rgb:a',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: max },
+      },
+      {
+        invoice: 'rgb:b',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: '9007199254740993' },
+      },
+      {
+        invoice: 'rgb:c',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding: null },
+      },
+    ],
+  });
+  assert.deepEqual(batches, [['18446744073709551615', '9007199254740993', '']]);
+  for (const blinding of [max + 1n, '1e3', 1.5, -1])
+    await assert.rejects(
+      wallet.onchainSend({
+        invoice: 'rgb:a',
+        amount: 1,
+        witnessData: { amountSat: 1000, blinding },
+      }),
+      code('INVALID_AMOUNT')
+    );
+});
 test('identity validation cleans up a handle and allows init to be retried', async () => {
   let reads = 0;
   const { wallet, calls } = fixture({

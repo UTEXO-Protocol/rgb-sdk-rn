@@ -297,7 +297,8 @@ function sendInput(operation: string, params: OnchainSendRequestModel) {
       ? u64(params.witnessData.amountSat, 'witness amount', true)
       : null,
     blinding:
-      params.witnessData?.blinding === undefined
+      params.witnessData?.blinding === undefined ||
+      params.witnessData.blinding === null
         ? null
         : u64(params.witnessData.blinding, 'blinding'),
     feeRate: feeRate(params.feeRate),
@@ -415,7 +416,7 @@ function batchInput(operation: string, params: OnchainSendBatchRequestModel) {
         ? u64(r.witnessData.amountSat, field('witnessData.amountSat'), true)
         : '',
       witnessBlinding:
-        r.witnessData?.blinding === undefined
+        r.witnessData?.blinding === undefined || r.witnessData.blinding === null
           ? ''
           : u64(r.witnessData.blinding, field('witnessData.blinding')),
     };

@@ -532,7 +532,7 @@ export function invoice(
             AssetSchema.Cfa,
             AssetSchema.Ifa,
             AssetSchema.Uda,
-            'Bfa',
+            AssetSchema.Bfa,
           ] as const,
           'invoice schema'
         );

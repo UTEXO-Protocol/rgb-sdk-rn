@@ -580,7 +580,8 @@ async function checkRecipients(
 
 /**
  * A recipient's amount against its invoice, as the bridge builds the
- * assignment: a fungible invoice fixes the amount, which may only be repeated;
+ * assignment: a fungible invoice is paid the given amount, as rgb-lib does
+ * (its own when none is given; the receiver's amount policy decides);
  * a blank (`Any`) invoice needs one, except for a UDA, which is sent whole
  * (amount 1 or absent); any other assignment takes none.
  */
@@ -593,15 +594,8 @@ async function checkAssignment(
   prefix: string
 ): Promise<void> {
   const field = `${prefix}amount`;
-  const { type, amount: fixed } = decoded.assignment;
-  if (type === 'Fungible') {
-    if (amount && fixed !== null && BigInt(amount) !== BigInt(fixed))
-      throw new ValidationError(
-        `${field} ${amount} does not match the invoice's amount ${fixed}`,
-        field
-      );
-    return;
-  }
+  const { type } = decoded.assignment;
+  if (type === 'Fungible') return;
   if (type !== 'Any') {
     if (amount)
       throw new ValidationError(

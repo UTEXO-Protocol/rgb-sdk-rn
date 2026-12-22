@@ -5487,10 +5487,9 @@ test('onchainSendBatch checks every recipient before connecting, then sends one 
       { expirationTimestamp: 1 },
     ],
     // What rgb-lib or the bridge would refuse only after connecting:
-    // another network, an amount the invoice does not take, a UDA sent in
-    // part, a blank invoice without amount, an expiry rgb-lib refuses.
+    // another network, a UDA sent in part, a blank invoice without amount,
+    // an expiry rgb-lib refuses.
     [[{ invoice: 'rgb:signet', amount: 1 }], 'INVALID_PARAMS'],
-    [[{ invoice: 'rgb:c', amount: 11 }], 'INVALID_PARAMS'],
     [[{ invoice: 'rgb:uda', amount: 2 }], 'INVALID_PARAMS'],
     [[{ invoice: 'rgb:a' }], 'INVALID_PARAMS'],
     [[{ invoice: 'rgb:soon', amount: 1 }], 'INVALID_PARAMS'],
@@ -5517,9 +5516,13 @@ test('onchainSendBatch checks every recipient before connecting, then sends one 
     expirationTimestamp: now + 3300,
   });
   await send([{ invoice: 'rgb:uda' }, { invoice: 'rgb:c', amount: 10 }]);
+  // As rgb-lib: a fungible invoice is paid the given amount, or its own.
+  await send([{ invoice: 'rgb:c', amount: 11 }]);
+  await send([{ invoice: 'rgb:c', amount: 9 }]);
+  await send([{ invoice: 'rgb:c' }]);
   assert.deepEqual(
     sent.map((s) => s[4]),
-    [['1'], ['', '10']]
+    [['1'], ['', '10'], ['11'], ['9'], ['']]
   );
   sent.length = 0;
 
@@ -5606,8 +5609,6 @@ test('a single send checks its invoice before connecting, as the batch does', as
   for (const [invoice, request] of [
     // another network
     [{ network: 'signet' }, { amount: 1 }],
-    // a fungible invoice fixes the amount
-    [{ assignment: { type: 'Fungible', amount: '5' } }, { amount: 6 }],
     // a blank invoice needs one
     [{}, {}],
     // a UDA is sent whole
@@ -5631,7 +5632,17 @@ test('a single send checks its invoice before connecting, as the batch does', as
     assignment: { type: 'Fungible', amount: '5' },
   };
   await wallet.onchainSend({ invoice: 'rgb:x', amount: 5 });
-  assert.equal(calls.filter((c) => c[0] === 'send').length, 2);
+  // As rgb-lib: another amount is sent as given, a missing one as the invoice's.
+  await wallet.onchainSend({ invoice: 'rgb:x', amount: 6 });
+  await wallet.onchainSend({ invoice: 'rgb:x', amount: 4 });
+  await wallet.onchainSend({ invoice: 'rgb:x' });
+  const sends = calls.filter((c) => c[0] === 'send');
+  assert.equal(sends.length, 5);
+  // The amount argument of the native send.
+  assert.deepEqual(
+    sends.slice(1).map((c) => c[4]),
+    ['5', '6', '4', null]
+  );
   await wallet.dispose();
 });
 

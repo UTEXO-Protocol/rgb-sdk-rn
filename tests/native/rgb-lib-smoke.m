@@ -19,7 +19,7 @@ static void check(BOOL value, const char *message) {
 int main(void) {
   @autoreleasepool {
     NSDictionary *runtime = call(@"getRuntimeInfo", @{});
-    check([runtime[@"bridgeVersion"] isEqual:@14], "Wrong bridge version");
+    check([runtime[@"bridgeVersion"] isEqual:@15], "Wrong bridge version");
     // Read from the framework's copy of the release version.json.
     check([runtime[@"sourceRevision"] length] == 40 && [runtime[@"version"] length] > 0, "Missing artifact provenance");
 
@@ -163,7 +163,6 @@ int main(void) {
       check([error[@"code"] isEqual:@"INVALID_PARAMS"], "send did not reject an invalid invoice as INVALID_PARAMS");
       return error;
     };
-    check([rejected(@{@"invoice":receive[@"invoice"], @"amount":@"1"})[@"message"] isEqual:@"Amount override does not match invoice"], "send accepted a conflicting amount override");
     NSString *soon = [NSString stringWithFormat:@"%llu", (unsigned long long)NSDate.date.timeIntervalSince1970 + 300];
     NSDictionary *expiring = call(@"receive", @{
       @"handle":handle, @"witness":@YES, @"assetId":NSNull.null,

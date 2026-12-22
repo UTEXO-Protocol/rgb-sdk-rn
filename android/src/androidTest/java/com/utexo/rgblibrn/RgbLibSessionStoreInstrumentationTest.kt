@@ -33,7 +33,7 @@ class RgbLibSessionStoreInstrumentationTest {
   @Test
   fun runtimeInfo_reportsTheAndroidPin() {
     val info = store.execute("getRuntimeInfo", emptyMap()) as Map<String, Any?>
-    assertEquals(14, info["bridgeVersion"])
+    assertEquals(15, info["bridgeVersion"])
     assertEquals(BuildConfig.RGB_LIB_VERSION, info["version"])
     assertEquals(40, (info["sourceRevision"] as String).length)
   }
@@ -85,9 +85,6 @@ class RgbLibSessionStoreInstrumentationTest {
       )
       fun rejected(values: Map<String, Any?>): RgbLibBridgeError =
         runCatching { call("send", send + values) }.exceptionOrNull() as RgbLibBridgeError
-      val conflict = rejected(mapOf("invoice" to receive["invoice"], "amount" to "1"))
-      assertEquals("INVALID_PARAMS", conflict.code)
-      assertEquals("Amount override does not match invoice", conflict.message)
       val soon = (System.currentTimeMillis() / 1000 + 300).toString()
       val expiring = call("receive", mapOf(
         "witness" to true, "assetId" to null, "amount" to "5", "assignmentKind" to null,

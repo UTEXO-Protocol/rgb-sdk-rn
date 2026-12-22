@@ -127,6 +127,8 @@ const { txid } = await wallet.onchainSend({
 await wallet.refresh(); // settles the transfer after the receiver accepts it
 ```
 
+As in rgb-lib, `amount` is sent as given, also when the invoice names another amount; leave it out to pay the invoice's. The invoice and its recipient stay as they are. The receiver decides whether it takes another amount: an invoice made with `receiveAmountPolicy: 'Exact'` refuses it, and one with `'AtLeast'` a lower one. A refused transfer becomes `Failed` on `refresh()`, and the SDK does not send it again at the invoice's amount. The same holds for each recipient of `onchainSendBatch`.
+
 ## Send Bitcoin
 
 ```ts

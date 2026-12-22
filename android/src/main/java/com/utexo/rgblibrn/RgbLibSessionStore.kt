@@ -581,7 +581,8 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
             if (n != null && n != 1UL) invalid("A UDA is sent whole: amount must be 1 or absent")
             Assignment.NonFungible
           } else if (n != null && n > 0UL) Assignment.Fungible(n) else invalid("Amount is required")
-        is Assignment.Fungible -> { if (n != null && n != a.amount) invalid("Amount override does not match invoice"); a }
+        // As rgb-lib: the given amount is sent; the receiver's amount policy decides.
+        is Assignment.Fungible -> if (n != null) Assignment.Fungible(n) else a
         else -> { if (n != null) invalid("Amount override is incompatible with invoice"); a }
       }
       invoice.expirationTimestamp?.let {
@@ -626,7 +627,7 @@ internal class RgbLibSessionStore(private val artifactInfo: () -> String? = { nu
     when(operation) {
       "getRuntimeInfo" -> {
         val artifact = runCatching { JSONObject(artifactInfo()!!) }.getOrNull()
-        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 14,"burn" to true,"consignment" to true,"bfa" to true)
+        return mapOf("version" to (artifact?.optString("version") ?: ""),"sourceRevision" to (artifact?.optString("source_commit") ?: ""),"bridgeVersion" to 15,"burn" to true,"consignment" to true,"bfa" to true)
       }
       "openWallet" -> return open(p)
       "restoreBackup" -> { restore(p.getString("backupPath"), p.getString("password"), p.getString("dataDir")); return null }

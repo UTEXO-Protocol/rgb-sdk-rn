@@ -8,7 +8,8 @@
 
 ### Breaking
 
-- **A fungible invoice is paid the amount you pass, as in rgb-lib.** `onchainSend()`, `onchainSendBatch()` and their `beginEnd` begins send `amount` as given, also when it differs from the invoice's (it rejected with `INVALID_PARAMS`); omit it to pay the invoice's amount. The invoice and its recipient details stay as they are, for witness and blinded recipients. The receiver decides: an invoice made with `receiveAmountPolicy` `Exact` refuses another amount, and `AtLeast` a lower one; the transfer then fails, and the SDK does not send it again at the invoice's amount. A `donation: true` send is not checked: any amount goes through. If you relied on the refusal to catch a wrong amount, compare it with `decodeRGBInvoice()` before you send. Invoices with no amount, and non-fungible ones, are not affected.
+- `onchainSend()`, `onchainSendBatch()` and their `beginEnd` begins send the given `amount` even when it differs from the invoice's, as rgb-lib does (it was `INVALID_PARAMS`). Without `amount` they send the invoice's.
+- The receiver's `receiveAmountPolicy` decides whether another amount is accepted; a refused transfer becomes `Failed`. `donation: true` sends are not checked.
 
 ## 1.0.0-beta.47
 

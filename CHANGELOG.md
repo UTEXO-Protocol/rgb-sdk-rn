@@ -4,6 +4,7 @@
 
 ### Upgrade
 
+- Requires `@utexo/rgb-sdk-core` `^1.0.0-beta.15`.
 - Requires native bridge v15. Run `npm run bindings:rgb-lib`, run `pod install` in `ios/`, then rebuild the app.
 
 ### Breaking

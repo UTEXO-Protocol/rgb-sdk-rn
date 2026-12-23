@@ -25,7 +25,7 @@ An RGB wallet for React Native, powered by native [rgb-lib](https://github.com/U
 ## Installation
 
 ```bash
-npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.14
+npm install @utexo/rgb-sdk-rn @utexo/rgb-sdk-core@1.0.0-beta.15
 npm install react-native-get-random-values buffer
 cd ios && pod install
 ```
@@ -126,6 +126,8 @@ const { txid } = await wallet.onchainSend({
 });
 await wallet.refresh(); // settles the transfer after the receiver accepts it
 ```
+
+As in rgb-lib, `amount` is sent as given, also when the invoice names another amount; leave it out to pay the invoice's. The invoice and its recipient stay as they are. The receiver decides whether it takes another amount: an invoice made with `receiveAmountPolicy: 'Exact'` refuses it, and one with `'AtLeast'` a lower one. A refused transfer becomes `Failed` on `refresh()`, and the SDK does not send it again at the invoice's amount. A `donation: true` send is not checked: any amount goes through. The same holds for each recipient of `onchainSendBatch`.
 
 ## Send Bitcoin
 

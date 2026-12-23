@@ -749,9 +749,9 @@ public final class RgbLibSwiftHelper: NSObject {
           guard let amount, amount > 0 else { throw rgbBadParam("Amount is required") }
           assignment = .fungible(amount: amount)
         }
-      case .fungible(let n):
-        if let amount, amount != n { throw rgbBadParam("Amount override does not match invoice") }
-        assignment = invoice.assignment
+      case .fungible:
+        // As rgb-lib: the given amount is sent; the receiver's amount policy decides.
+        assignment = amount.map { .fungible(amount: $0) } ?? invoice.assignment
       default:
         guard amount == nil else { throw rgbBadParam("Amount override is incompatible with invoice") }
         assignment = invoice.assignment
@@ -797,7 +797,7 @@ public final class RgbLibSwiftHelper: NSObject {
     switch operation {
     case "getRuntimeInfo":
       let artifact = rgbArtifactInfo()
-      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 14, "burn": true, "consignment": true, "bfa": true]
+      return ["version": artifact["version"] as? String ?? "", "sourceRevision": artifact["source_commit"] as? String ?? "", "bridgeVersion": 15, "burn": true, "consignment": true, "bfa": true]
     case "openWallet": return try open(p)
     case "restoreBackup": try restore(backupPath: p.string("backupPath"), password: p.string("password"), dataDir: p.string("dataDir")); return NSNull()
     case "restoreBackupBytes": try restoreBytes(p); return NSNull()
